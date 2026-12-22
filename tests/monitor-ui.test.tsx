@@ -174,7 +174,8 @@ test('automatic tests default to Codex without selecting a model or changing an 
   expect(initial).toContain('提醒规则');
   expect(initial).not.toContain('尚未开启');
   expect(initial).toContain('覆盖 0/4 个账号 · 每轮 0 次请求');
-  expect(initial).toMatch(/<button[^>]*type="submit"[^>]*disabled/);
+  expect(initial).toMatch(/<button[^>]*class="primary-button"[^>]*type="button"[^>]*disabled/);
+  expect(initial).not.toContain('type="submit"');
   const saved = render({
     id: 'account-monitor',
     name: 'demo',
@@ -206,7 +207,7 @@ test('without Codex, first setup requires an explicit provider and model', () =>
   expect(html).not.toContain('监测模型');
   expect(html).not.toContain(demoModels[0].name);
   expect(html).toContain('覆盖 0/3 个账号 · 每轮 0 次请求');
-  expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled/);
+  expect(html).toMatch(/<button[^>]*class="primary-button"[^>]*type="button"[^>]*disabled/);
   expect(html).toContain('保存并开始首轮');
 });
 

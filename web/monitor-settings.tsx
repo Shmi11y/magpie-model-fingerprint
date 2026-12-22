@@ -1,5 +1,5 @@
-import { defaults, usedToday, permittedTime, type MonitorPolicy } from '../src/monitor-policy';
-import { useState } from 'react';
+import { defaults, readPolicy, usedToday, permittedTime, type MonitorPolicy } from '../src/monitor-policy';
+import { useRef, useState } from 'react';
 import { AppMenu } from './AppMenu';
 import { commonEfforts, defaultSettings, readSettings } from '../src/run-settings';
 import { EffortField, SamplingOptions, intervalText } from './run-options';
@@ -76,6 +76,8 @@ export function MonitorSettings({
   const next = monitor ? permittedTime(monitor, Date.now()) : 0;
   const outside = next > Date.now();
   const [busy, setBusy] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const formRef = useRef<HTMLFormElement>(null);
   const [testingHook, setTestingHook] = useState(false);
   const [hookStatus, setHookStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [selectedProvider, setProvider] = useState('');
@@ -128,13 +130,67 @@ export function MonitorSettings({
   const enabled = monitor?.nextRunAt != null;
   const perform = async (action: MonitorAction) => {
     setBusy(true);
+    setSubmitError('');
     try {
-      if ((await onAction(action)) && action.action === 'save') {
+      const ok = await onAction(action);
+      if (ok && action.action === 'save') {
         updateDraft(undefined);
+      } else if (!ok && action.action === 'save') {
+        setSubmitError(
+          tr(
+            '保存失败，请查看页面顶部错误提示或检查参数。',
+            '儲存失敗，請查看頁面頂部錯誤提示或檢查參數。',
+            'Save failed. Check the error banner at the top or review settings.',
+          ),
+        );
       }
     } finally {
       setBusy(false);
     }
+  };
+  const submitMonitor = async () => {
+    if (busy || running || !targets.length || strategyError(settings)) return;
+    setSubmitError('');
+    const form = formRef.current;
+    if (form) {
+      const inputs = Array.from(form.querySelectorAll('input'));
+      for (const input of inputs) {
+        if (!input.checkValidity()) {
+          const group = input.closest('details');
+          if (group) group.open = true;
+          input.reportValidity();
+          setSubmitError(
+            input.validationMessage ||
+              tr('请检查表单中的无效输入项。', '請檢查表單中的無效輸入項。', 'Please fix invalid form fields.'),
+          );
+          return;
+        }
+      }
+    }
+    const mins = Number(minutes);
+    if (!Number.isInteger(mins) || mins < 1 || mins > MAX_INTERVAL_MINUTES) {
+      setSubmitError(
+        tr(
+          `间隔须为 1–${MAX_INTERVAL_MINUTES} 分钟的整数。`,
+          `間隔須為 1–${MAX_INTERVAL_MINUTES} 分鐘的整數。`,
+          `Interval must be an integer between 1 and ${MAX_INTERVAL_MINUTES} minutes.`,
+        ),
+      );
+      return;
+    }
+    try {
+      readPolicy(policy);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : String(err));
+      return;
+    }
+    await perform({
+      action: 'save',
+      models: selectedIds,
+      intervalMinutes: mins,
+      settings,
+      policy,
+    });
   };
 
   return (
@@ -262,6 +318,7 @@ export function MonitorSettings({
             )}
           </summary>
           <form
+            ref={formRef}
             onInvalidCapture={(e) => {
               if (e.target instanceof HTMLInputElement) {
                 const group = e.target.closest('details');
@@ -270,13 +327,7 @@ export function MonitorSettings({
             }}
             onSubmit={(event) => {
               event.preventDefault();
-              void perform({
-                action: 'save',
-                models: selectedIds,
-                intervalMinutes: Number(minutes),
-                settings,
-                policy,
-              });
+              void submitMonitor();
             }}
           >
             <details className="plan-group" open={!monitor || undefined}>
@@ -739,16 +790,24 @@ export function MonitorSettings({
               </span>
               <button
                 className="primary-button"
-                type="submit"
+                type="button"
                 disabled={busy || running || !targets.length || !!strategyError(settings)}
+                onClick={() => void submitMonitor()}
               >
-                {enabled
-                  ? tr('保存设置', '儲存設定', 'Save settings')
-                  : blocked || outside || policy.start !== policy.end
-                    ? tr('保存并按计划运行', '儲存並按計畫執行', 'Save and schedule')
-                    : tr('保存并开始首轮', '儲存並開始首輪', 'Save and start first round')}
+                {busy
+                  ? tr('保存中…', '儲存中…', 'Saving…')
+                  : enabled
+                    ? tr('保存设置', '儲存設定', 'Save settings')
+                    : blocked || outside || policy.start !== policy.end
+                      ? tr('保存并按计划运行', '儲存並按計畫執行', 'Save and schedule')
+                      : tr('保存并开始首轮', '儲存並開始首輪', 'Save and start first round')}
               </button>
             </div>
+            {submitError && (
+              <p className="preset-error" role="alert">
+                {submitError}
+              </p>
+            )}
           </form>
         </details>
       )}

@@ -154,18 +154,21 @@ export function ConvertPlan({
   const minutes = Number(value) * unit;
   const valid = Number.isInteger(minutes) && minutes >= 1 && minutes <= MAX_INTERVAL_MINUTES;
   const [saving, setSaving] = useState(false);
+  const submitConvert = async () => {
+    if (saving || disabled || !valid) return;
+    setSaving(true);
+    try {
+      await onSave(minutes);
+    } finally {
+      setSaving(false);
+    }
+  };
   return (
     <form
       className="convert-plan"
-      onSubmit={async (e) => {
+      onSubmit={(e) => {
         e.preventDefault();
-        if (saving || disabled || !valid) return;
-        setSaving(true);
-        try {
-          await onSave(minutes);
-        } finally {
-          setSaving(false);
-        }
+        void submitConvert();
       }}
     >
       <strong>
@@ -229,7 +232,12 @@ export function ConvertPlan({
         <button type="button" className="secondary-button" disabled={saving} onClick={onCancel}>
           {tr('取消', '取消', 'Cancel')}
         </button>
-        <button className="primary-button" type="submit" disabled={disabled || saving || !valid}>
+        <button
+          className="primary-button"
+          type="button"
+          disabled={disabled || saving || !valid}
+          onClick={() => void submitConvert()}
+        >
           {monitor
             ? tr('替换并启用计划', '取代並啟用計畫', 'Replace and enable')
             : tr('启用定时计划', '啟用定時計畫', 'Enable schedule')}

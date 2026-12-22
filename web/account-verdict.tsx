@@ -1993,50 +1993,67 @@ export function AccountVerdicts({
                         </button>
                       )}
                     </div>
-                    {account.provider === 'codex' && onSaveRemark && editingRemark && (
-                      <form
-                        className="remark-editor"
-                        onSubmit={async (ev) => {
-                          ev.preventDefault();
-                          setRemarkBusy(true);
-                          setRemarkError('');
-                          try {
-                            const res = await onSaveRemark(account.id, remarkDraft);
-                            if (res.ok) setEditingRemark(false);
-                            else setRemarkError(res.error || tr('保存失败', '儲存失敗', 'Failed'));
-                          } catch (err) {
-                            setRemarkError(String(err));
-                          } finally {
-                            setRemarkBusy(false);
-                          }
-                        }}
-                      >
-                        <input
-                          type="text"
-                          maxLength={120}
-                          placeholder={tr(
-                            '输入手写备注（留空清除，自动保留降智标记）',
-                            '輸入手寫備註（留空清除，自動保留降智標記）',
-                            'Custom note (empty clears; auto badge preserved)',
-                          )}
-                          value={remarkDraft}
-                          onChange={(e) => setRemarkDraft(e.target.value)}
-                          disabled={remarkBusy}
-                        />
-                        <button type="submit" className="primary-button" disabled={remarkBusy}>
-                          {remarkBusy ? tr('保存中…', '儲存中…', 'Saving…') : tr('保存', '儲存', 'Save')}
-                        </button>
-                        <button
-                          type="button"
-                          className="secondary-button"
-                          disabled={remarkBusy}
-                          onClick={() => setEditingRemark(false)}
+                    {account.provider === 'codex' && onSaveRemark && editingRemark && (() => {
+                      const saveRemark = async () => {
+                        if (remarkBusy) return;
+                        setRemarkBusy(true);
+                        setRemarkError('');
+                        try {
+                          const res = await onSaveRemark(account.id, remarkDraft);
+                          if (res.ok) setEditingRemark(false);
+                          else setRemarkError(res.error || tr('保存失败', '儲存失敗', 'Failed'));
+                        } catch (err) {
+                          setRemarkError(String(err));
+                        } finally {
+                          setRemarkBusy(false);
+                        }
+                      };
+                      return (
+                        <form
+                          className="remark-editor"
+                          onSubmit={(ev) => {
+                            ev.preventDefault();
+                            void saveRemark();
+                          }}
                         >
-                          {tr('取消', '取消', 'Cancel')}
-                        </button>
-                        {remarkError && <small className="bank-error">{remarkError}</small>}
-                      </form>
-                    )}
+                          <input
+                            type="text"
+                            maxLength={120}
+                            placeholder={tr(
+                              '输入手写备注（留空清除，自动保留降智标记）',
+                              '輸入手寫備註（留空清除，自動保留降智標記）',
+                              'Custom note (empty clears; auto badge preserved)',
+                            )}
+                            value={remarkDraft}
+                            onChange={(e) => setRemarkDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void saveRemark();
+                              }
+                            }}
+                            disabled={remarkBusy}
+                          />
+                          <button
+                            type="button"
+                            className="primary-button"
+                            disabled={remarkBusy}
+                            onClick={() => void saveRemark()}
+                          >
+                            {remarkBusy ? tr('保存中…', '儲存中…', 'Saving…') : tr('保存', '儲存', 'Save')}
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-button"
+                            disabled={remarkBusy}
+                            onClick={() => setEditingRemark(false)}
+                          >
+                            {tr('取消', '取消', 'Cancel')}
+                          </button>
+                          {remarkError && <small className="bank-error">{remarkError}</small>}
+                        </form>
+                      );
+                    })()}
                     <div className="lab-flex status-controls">
                       {models.length > 1 ? (
                         <AppMenu
