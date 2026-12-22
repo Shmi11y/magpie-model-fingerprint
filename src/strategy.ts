@@ -49,7 +49,12 @@ export function combined(r: TargetResult, smart: boolean): AccountVerdict {
     return {
       automatic: 'pending',
       reason: 'combined',
-      probe: steps.some((s) => s.verdict?.probe === 'missed') ? 'missed' : 'visual',
+      probe: steps.some((s) => s.verdict?.probe === 'missed')
+        ? 'missed'
+        : steps.some((s) => s.verdict?.probe === 'passed') &&
+            !steps.some((s) => s.verdict?.probe === 'visual')
+          ? 'passed'
+          : 'visual',
     };
   return { automatic, reason: 'combined', ...evidence };
 }
@@ -170,11 +175,13 @@ export async function executeStrategy(
           state: item.state,
           grade: item.grade,
           verdict: item.verdict,
+          ...(item.visionCode ? { visionCode: item.visionCode } : {}),
           error: item.error ?? undefined,
         };
         parent.steps!.push(step);
         parent.samples.push(...item.samples);
         parent.provenance.push(...item.provenance);
+        if (item.visionCode) parent.visionCode = item.visionCode;
         if (item.sampleLeaders) parent.sampleLeaders = item.sampleLeaders;
         if (item.analysis) parent.analysis = item.analysis;
         if (item.state !== 'completed') {

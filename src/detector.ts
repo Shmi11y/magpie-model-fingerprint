@@ -11,6 +11,7 @@ import { readSettings } from './run-settings';
 import { prompts } from './probes';
 import { requestProbe } from './probe-request';
 import { buildFingerprintConclusion } from './fingerprint-verdict';
+import { randomFourDigits } from './vision-captcha';
 import type {
   Account,
   Api,
@@ -213,6 +214,7 @@ export function createJob(
       ...(quota ? { quota } : {}),
       ...(composite ? { steps: [], strategy: config.method as 'smart' | 'combo' } : {}),
       ...(probeMethod ? { probeMethod } : {}),
+      ...(probeMethod === 'vision' ? { visionCode: randomFourDigits() } : {}),
       id: `target-${index + 1}-${crypto.randomUUID()}`,
       target,
       api: chooseApi(config.api, model),
@@ -268,11 +270,12 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
       const result = job.results[index];
       result.state = 'running';
       await update(deps);
+      const initialSampleCount = result.samples.length;
       let sampleCursor = 0;
       const sampleWorker = async () => {
         while (true) {
           const sampleIndex = sampleCursor++;
-          if (sampleIndex >= job.challenges.length) return;
+          if (sampleIndex >= initialSampleCount) return;
           if (sampleIndex > 0 && job.config.sampleParallel === 1 && shouldPace && !deps.signal.aborted) {
             const ms = Math.round(Math.min(paceSeconds, 3) * 500 * (0.6 + Math.random() * 0.8));
             job.pacingUntil = Date.now() + ms;
@@ -304,7 +307,10 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
             result.samples[sampleIndex] = { ...result.samples[sampleIndex], state: 'waiting' };
             await update(deps);
             const sample = result.probeMethod
-              ? await requestProbe(baseConfig, challenge.prompt, deps.signal)
+              ? await requestProbe(baseConfig, challenge.prompt, deps.signal, {
+                  probeMethod: result.probeMethod,
+                  visionCode: result.visionCode,
+                })
               : await sampleFn(baseConfig, challenge, deps.signal);
             sample.first_byte_ms ??= result.samples[sampleIndex].first_byte_ms;
             result.samples[sampleIndex] = sample;
@@ -324,13 +330,13 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
       };
       await Promise.all(
         Array.from(
-          { length: Math.min(job.config.sampleParallel, job.challenges.length) },
+          { length: Math.min(job.config.sampleParallel, initialSampleCount) },
           sampleWorker,
         ),
       );
-      const cancelled = result.samples.some((sample) => sample.state === 'cancelled');
+      let cancelled = result.samples.some((sample) => sample.state === 'cancelled');
       const aborted = deps.signal.aborted;
-      const mismatch = result.provenance.some((item) => item.mismatch);
+      let mismatch = result.provenance.some((item) => item.mismatch);
       const scoreable = result.samples.filter(
         (sample) =>
           sample.state === 'complete' || (!job.config.strict && sample.state === 'truncated'),
@@ -358,11 +364,10 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
           return one.results[0].model;
         });
       }
-      const strictInvalid =
+      let strictInvalid =
         !result.probeMethod &&
         job.config.strict &&
-        (result.samples.length !==
-          (job.config.fingerprintRounds === 1 || job.config.fingerprintRounds === 'auto' ? 1 : 3) ||
+        (result.samples.length !== initialSampleCount ||
           result.samples.some((sample) => sample.state !== 'complete'));
       if (
         !result.probeMethod &&
@@ -409,6 +414,13 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
             for (let ei = 1; ei < 3; ei++) {
               const ch = job.challenges[ei];
               if (!ch) continue;
+              if (job.config.sampleParallel === 1 && shouldPace && !deps.signal.aborted) {
+                const ms = Math.round(Math.min(paceSeconds, 3) * 500 * (0.6 + Math.random() * 0.8));
+                job.pacingUntil = Date.now() + ms;
+                await update(deps);
+                await waitFn(ms, deps.signal);
+                delete job.pacingUntil;
+              }
               if (deps.signal.aborted) {
                 result.samples[ei] = cancelledSample(ch);
                 continue;
@@ -445,29 +457,50 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
                 await update(deps);
               }
             }
-            const rescored = result.samples.filter(
-              (s) => s.state === 'complete' || (!job.config.strict && s.state === 'truncated'),
-            );
-            if (rescored.length > 0 && !deps.signal.aborted) {
-              result.analysis = deps.detector.analyze(
-                rescored.map((s) => ({ text: s.text, expected_count: s.expected_count })),
-                { strict: job.config.strict },
+            cancelled = result.samples.some((sample) => sample.state === 'cancelled');
+            mismatch = result.provenance.some((item) => item.mismatch);
+            strictInvalid =
+              job.config.strict &&
+              ((result.samples.length as number) !== 3 ||
+                result.samples.some((sample) => sample.state !== 'complete'));
+            if (cancelled || deps.signal.aborted) {
+              result.analysis = null;
+              result.error =
+                deps.signal.reason instanceof Error
+                  ? deps.signal.reason.message
+                  : 'Cancelled. This round was not scored.';
+            } else if (mismatch) {
+              result.analysis = null;
+              result.error =
+                'Provider/model response does not match the requested target; result was not scored.';
+            } else if (strictInvalid) {
+              result.analysis = null;
+              result.error = 'Strict mode requires three complete, untruncated samples.';
+            } else {
+              const rescored = result.samples.filter(
+                (s) => s.state === 'complete' || (!job.config.strict && s.state === 'truncated'),
               );
-              if (result.target.account) {
-                const det = deps.detector;
-                const leaf = (s: string) => s.trim().toLowerCase().split('/').at(-1);
-                result.sampleLeaders = result.samples.map((s) => {
-                  if (s.state !== 'complete') return null;
-                  const one = det.analyze(
-                    [{ text: s.text, expected_count: s.expected_count }],
-                    { strict: false },
-                  );
-                  if (!one.results?.length || !one.used_outputs) return null;
-                  result.referenceFound =
-                    one.results.filter((x) => leaf(x.model) === leaf(result.target.model))
-                      .length === 1;
-                  return one.results[0].model;
-                });
+              if (rescored.length > 0) {
+                result.analysis = deps.detector.analyze(
+                  rescored.map((s) => ({ text: s.text, expected_count: s.expected_count })),
+                  { strict: job.config.strict },
+                );
+                if (result.target.account) {
+                  const det = deps.detector;
+                  const leaf = (s: string) => s.trim().toLowerCase().split('/').at(-1);
+                  result.sampleLeaders = result.samples.map((s) => {
+                    if (s.state !== 'complete') return null;
+                    const one = det.analyze(
+                      [{ text: s.text, expected_count: s.expected_count }],
+                      { strict: false },
+                    );
+                    if (!one.results?.length || !one.used_outputs) return null;
+                    result.referenceFound =
+                      one.results.filter((x) => leaf(x.model) === leaf(result.target.model))
+                        .length === 1;
+                    return one.results[0].model;
+                  });
+                }
               }
             }
           }

@@ -77,7 +77,7 @@ export function MonitorSettings({
   const outside = next > Date.now();
   const [busy, setBusy] = useState(false);
   const [submitError, setSubmitError] = useState('');
-  const formRef = useRef<HTMLFormElement>(null);
+  const formRef = useRef<HTMLDivElement>(null);
   const [testingHook, setTestingHook] = useState(false);
   const [hookStatus, setHookStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [selectedProvider, setProvider] = useState('');
@@ -317,17 +317,14 @@ export function MonitorSettings({
               </span>
             )}
           </summary>
-          <form
+          <div
             ref={formRef}
+            className="monitor-form"
             onInvalidCapture={(e) => {
               if (e.target instanceof HTMLInputElement) {
                 const group = e.target.closest('details');
                 if (group) group.open = true;
               }
-            }}
-            onSubmit={(event) => {
-              event.preventDefault();
-              void submitMonitor();
             }}
           >
             <details className="plan-group" open={!monitor || undefined}>
@@ -808,7 +805,7 @@ export function MonitorSettings({
                 {submitError}
               </p>
             )}
-          </form>
+          </div>
         </details>
       )}
     </section>

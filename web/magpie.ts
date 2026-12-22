@@ -58,6 +58,9 @@ function publish(value: unknown) {
   // The CSS bridge owns the token values; this marker lets the page opt into
   // aliases only after a real host theme has arrived.
   document.documentElement.dataset.magpie = 'connected';
+  const hasGlass = Object.keys(theme.tokens).some((k) => /^glass/i.test(k));
+  if (hasGlass) document.documentElement.dataset.glass = '1';
+  else delete document.documentElement.dataset.glass;
   for (const listener of listeners) {
     try {
       listener(theme);

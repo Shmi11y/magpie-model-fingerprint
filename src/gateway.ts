@@ -1,4 +1,7 @@
-import type { Account, Model, Provenance, QuotaMeter } from './types';
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import type { Account, Model, Provenance, QuotaMeter, RouteGroup } from './types';
 import { boundedText } from './http';
 import { quotaSnapshot } from './quota';
 
@@ -61,7 +64,7 @@ export class Gateway {
       .replaceAll(this.key || '\u0000', '[redacted]')
       .slice(0, 500);
   }
-  async catalog(): Promise<{ models: Model[]; accounts: Account[] }> {
+  async catalog(): Promise<{ models: Model[]; accounts: Account[]; groups: RouteGroup[] }> {
     const res = await fetch(`${this.url}/v1/models`, {
       headers: this.headers(),
       signal: AbortSignal.timeout(5000),
@@ -74,7 +77,8 @@ export class Gateway {
     const data = JSON.parse(await boundedText(res, 4 * 1024 * 1024)) as {
       data?: Record<string, any>[];
     };
-    const models = (data.data || [])
+    const rawList = data.data || [];
+    const models = rawList
       .filter((m) => {
         if (typeof m.id !== 'string' || !m.id.includes('/') || m.id.startsWith('group/'))
           return false;
@@ -112,7 +116,69 @@ export class Gateway {
           ? m.native_endpoints.filter((v: unknown) => typeof v === 'string')
           : [],
       }));
-    return { models, accounts: await this.cachedAccounts() };
+    const groups = await this.routeGroups(rawList, models);
+    return { models, accounts: await this.cachedAccounts(), groups };
+  }
+  async routeGroups(rawList: Record<string, any>[], models: Model[]): Promise<RouteGroup[]> {
+    const validIds = new Set(models.map((m) => m.id));
+    const map = new Map<string, RouteGroup>();
+    const normalizeMember = (item: unknown): string | undefined => {
+      if (typeof item === 'string' && validIds.has(item)) return item;
+      if (item && typeof item === 'object') {
+        const obj = item as { id?: unknown; provider?: unknown; model?: unknown };
+        if (typeof obj.id === 'string' && validIds.has(obj.id)) return obj.id;
+        if (typeof obj.provider === 'string' && typeof obj.model === 'string') {
+          const full = `${obj.provider}/${obj.model}`;
+          if (validIds.has(full)) return full;
+        }
+      }
+      return undefined;
+    };
+    for (const m of rawList) {
+      if (typeof m.id !== 'string' || !m.id.startsWith('group/')) continue;
+      const list = [
+        ...(Array.isArray(m.members) ? m.members : []),
+        ...(Array.isArray(m.targets) ? m.targets : []),
+        ...(Array.isArray(m.models) ? m.models : []),
+      ]
+        .map(normalizeMember)
+        .filter((x): x is string => Boolean(x));
+      map.set(m.id, {
+        id: m.id,
+        name: String(m.display_name || m.name || m.id.slice(6)),
+        members: [...new Set(list)],
+      });
+    }
+    try {
+      const configRoot = process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
+      const file = join(configRoot, 'magpie', 'providers.json');
+      const parsed = JSON.parse(await readFile(file, 'utf8')) as {
+        groups?: Record<string, any>[];
+      };
+      for (const g of parsed?.groups ?? []) {
+        if (!g || typeof g !== 'object' || g.disabled === true || g.off === true) continue;
+        const rawId = typeof g.id === 'string' ? g.id : typeof g.name === 'string' ? g.name : '';
+        if (!rawId) continue;
+        const id = rawId.startsWith('group/') ? rawId : `group/${rawId}`;
+        const list = [
+          ...(Array.isArray(g.members) ? g.members : []),
+          ...(Array.isArray(g.models) ? g.models : []),
+          ...(Array.isArray(g.targets) ? g.targets : []),
+        ]
+          .map(normalizeMember)
+          .filter((x): x is string => Boolean(x));
+        if (!list.length) continue;
+        const prev = map.get(id);
+        map.set(id, {
+          id,
+          name: String(g.name || prev?.name || rawId),
+          members: [...new Set([...(prev?.members ?? []), ...list])],
+        });
+      }
+    } catch {
+      /* Reading local Magpie providers.json groups is optional. */
+    }
+    return [...map.values()].filter((g) => g.members.length > 0);
   }
   async cachedAccounts() {
     // kept=1 reads Magpie's cached report; opening this page must never probe

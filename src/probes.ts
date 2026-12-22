@@ -1,6 +1,7 @@
 import type { ProbeMethod, ProbeOutcome } from './types';
 
 import { structuredPrompt, gradeReply } from './questions';
+import { matchVisionCode } from './vision-captcha';
 // Each request contains exactly one user message, with no earlier turns.
 export const prompts: Record<ProbeMethod, string> = {
   ciallo: 'ciallo',
@@ -21,12 +22,35 @@ export const prompts: Record<ProbeMethod, string> = {
     '将 8、2、5、3 按升序排列，只保留奇数并各自平方。仅返回一行严格 JSON，唯一键为 odd，键值为结果数组。不要 Markdown。',
   pelican:
     'Draw a pelican riding a bicycle as a standalone SVG. Show its long bill, feet on pedals, frame and wheels. Use a viewBox, inline shapes and flat colors. No scripts, links, external assets, CSS or HTML. Return only SVG markup.',
+  toolcall:
+    'Call the tool fp_echo_code with code="FP7391" and n=42. Do not answer in plain text; invoke the tool directly.',
+  vision:
+    'Read the 4-digit number shown in the image. Reply with only the 4 digits and nothing else.',
 };
 
 // There is no score for an incomplete, refused or failed response.
-export function probeOutcome(method: ProbeMethod, reply: string): ProbeOutcome {
+export function probeOutcome(
+  method: ProbeMethod,
+  reply: string,
+  expectedCode?: string,
+): ProbeOutcome {
   const text = reply.normalize('NFKC').trim();
   if (method === 'custom') return 'visual';
+  if (method === 'toolcall') {
+    try {
+      const parsed = JSON.parse(text) as { tool?: unknown; args?: Record<string, unknown> };
+      return parsed?.tool === 'fp_echo_code' &&
+        parsed?.args?.code === 'FP7391' &&
+        Number(parsed?.args?.n) === 42
+        ? 'passed'
+        : 'missed';
+    } catch {
+      return 'missed';
+    }
+  }
+  if (method === 'vision') {
+    return expectedCode && matchVisionCode(text, expectedCode) ? 'passed' : 'missed';
+  }
   if (method === 'animation' && !/<animateTransform\b/i.test(text)) return 'missed';
   if (method === 'pelican' || method === 'animation')
     return /<svg\b[^>]*>[\s\S]*?<\/svg\s*>/i.test(text) ? 'visual' : 'missed';

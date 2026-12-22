@@ -75,9 +75,12 @@ export class Store {
   remove(id: string) {
     return this.enqueue(() => this.removeFile(id));
   }
-  clear() {
+  clear(keepProtected = false) {
     return this.enqueue(async () => {
-      for (const id of this.jobs.keys()) await this.removeFile(id);
+      for (const [id, job] of this.jobs.entries()) {
+        if (keepProtected && job.protected) continue;
+        await this.removeFile(id);
+      }
     });
   }
   async flush() {

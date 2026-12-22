@@ -164,13 +164,7 @@ export function ConvertPlan({
     }
   };
   return (
-    <form
-      className="convert-plan"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void submitConvert();
-      }}
-    >
+    <div className="convert-plan">
       <strong>
         {tr('定时检测', '定時檢測', 'Recurring test')} · {provider} · {model} ·{' '}
         {methodLabel(settings.method, locale)} · {tr('思考强度', '思考強度', 'Effort')}{' '}
@@ -243,6 +237,6 @@ export function ConvertPlan({
             : tr('启用定时计划', '啟用定時計畫', 'Enable schedule')}
         </button>
       </div>
-    </form>
+    </div>
   );
 }

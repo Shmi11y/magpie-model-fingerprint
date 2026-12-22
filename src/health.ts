@@ -346,7 +346,15 @@ export function accountTimelineBars(
       if (r.skip || r.state === 'cancelled' || r.quota?.state === 'empty') continue;
       const v = r.verdict;
       if (!v && r.state !== 'failed') continue;
+      if (v?.failure === 'quota' || failureCauses(r).includes('quota')) continue;
       const status = v?.override?.status ?? v?.automatic;
+      if (
+        status === 'pending' &&
+        r.state !== 'failed' &&
+        v?.probe !== 'passed' &&
+        v?.probe !== 'missed'
+      )
+        continue;
       let state: TimelineBarState = 'normal';
       if (v?.failure === 'rate' || v?.failure === 'limited' || v?.failure === 'available429')
         state = 'limited';

@@ -364,6 +364,7 @@ function App() {
   const updatesEpoch = useRef(0);
   const [scope, setScope] = useState<'all' | 'pairs'>('all');
   const [sourceMode, setSourceMode] = useState<'magpie' | 'external'>('magpie');
+  const [groupChoice, setGroupChoice] = useState('');
   const [extUrl, setExtUrl] = useState('');
   const [extKey, setExtKey] = useState('');
   const [extModel, setExtModel] = useState('');
@@ -700,7 +701,7 @@ function App() {
     const apiMode = (override?.api ?? extApi) as ExternalPreset['api'];
     const key = extKey.trim();
     if (
-      quickBusy ||
+      baseBusy ||
       !baseUrl ||
       !key ||
       !modelsToRun.length ||
@@ -811,8 +812,8 @@ function App() {
     const id = window.setInterval(() => setLiveNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [activeJob?.id]);
-  const quickBusy =
-    starting || !!activeJob || monitorRunning || clearingHistory || !boot?.gateway.reachable;
+  const baseBusy = starting || !!activeJob || monitorRunning || clearingHistory;
+  const quickBusy = baseBusy || !boot?.gateway.reachable;
   const quickTest = async (
     targets: Target[],
     method: TestMethod = 'fingerprint',
@@ -1010,8 +1011,8 @@ function App() {
     updatesEpoch.current++;
     try {
       await api('api/jobs', { method: 'DELETE' });
-      setHistory([]);
-      setJob(null);
+      setHistory((list) => list.filter((item) => item.protected));
+      setJob((current) => (current?.protected ? current : null));
     } catch (e) {
       setError(String(e));
     } finally {
@@ -1471,6 +1472,43 @@ function App() {
         ) : section === 'accounts' ? (
           boot && (
             <div className="view-stage" key="accounts">
+              {(() => {
+                const byProv = new Map<string, { degraded: number; limited: number }>();
+                for (const a of boot.accounts) {
+                  if (a.badge !== 'degraded' && a.badge !== 'limited') continue;
+                  const entry = byProv.get(a.provider) ?? { degraded: 0, limited: 0 };
+                  if (a.badge === 'degraded') entry.degraded++;
+                  else entry.limited++;
+                  byProv.set(a.provider, entry);
+                }
+                const allProviders = new Set(boot.accounts.map((a) => a.provider));
+                if (allProviders.size < 2 || byProv.size === 0) return null;
+                return (
+                  <div className="global-anomaly-bar" role="status">
+                    <strong>
+                      {localize(t, '全供应商异常汇总', '全供應商異常彙總', 'All-provider issues')}
+                    </strong>
+                    <div className="global-anomaly-chips">
+                      {[...byProv.entries()].map(([prov, counts]) => (
+                        <button
+                          key={prov}
+                          type="button"
+                          className={'global-anomaly-chip' + (prov === overviewSource ? ' active' : '')}
+                          onClick={() => setStatusProvider(prov)}
+                        >
+                          <span>{prov}</span>
+                          {counts.degraded > 0 && (
+                            <em className="anom-deg">🟠 {counts.degraded}</em>
+                          )}
+                          {counts.limited > 0 && (
+                            <em className="anom-lim">🔴 {counts.limited}</em>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
               {activeJob && (
                 <div className="lab-flex quick-progress" role="status">
                   <span>
@@ -1975,6 +2013,60 @@ function App() {
                     </div>
                   );
                 })()}
+                {sourceMode === 'magpie' && !allAccounts && (boot?.groups?.length ?? 0) > 0 && (
+                  <div className="route-group-bar">
+                    <div className="catalog-field">
+                      <span>{localize(t, '拆解 Magpie 路由组', '拆解 Magpie 路由組', 'Expand Magpie routing group')}</span>
+                      <AppMenu
+                        label={localize(t, '路由组', '路由組', 'Routing group')}
+                        value={groupChoice}
+                        placeholder={localize(t, '选择路由组批量导入成员…', '選擇路由組批次匯入成員…', 'Pick a routing group to unpack members…')}
+                        options={(boot?.groups ?? []).map((g) => ({
+                          value: g.id,
+                          label: `${g.name} (${g.members.length})`,
+                          detail: g.members.slice(0, 3).join(', '),
+                        }))}
+                        onChange={setGroupChoice}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      disabled={!groupChoice}
+                      onClick={() => {
+                        const group = boot?.groups?.find((g) => g.id === groupChoice);
+                        if (!group) return;
+                        const expandedTargets: Target[] = [];
+                        for (const memberModel of group.members) {
+                          const prov = memberModel.split('/')[0];
+                          const accs = (boot?.accounts ?? []).filter((a) => a.provider === prov);
+                          if (accs.length) {
+                            for (const a of accs) {
+                              expandedTargets.push({ model: memberModel, account: a.id, accountName: a.name });
+                            }
+                          } else {
+                            expandedTargets.push({ model: memberModel });
+                          }
+                        }
+                        setSelected((current) => {
+                          const seen = new Set(current.map(targetKey));
+                          const merged = [...current];
+                          for (const item of expandedTargets) {
+                            if (merged.length >= MAX_TARGETS) break;
+                            const k = targetKey(item);
+                            if (!seen.has(k)) {
+                              seen.add(k);
+                              merged.push(item);
+                            }
+                          }
+                          return merged;
+                        });
+                      }}
+                    >
+                      {localize(t, '＋ 拆解加入本批', '＋ 拆解加入本批', '＋ Unpack members')}
+                    </button>
+                  </div>
+                )}
                 <MethodPicker
                   locale={t.locale}
                   method={config.method}
@@ -2250,7 +2342,7 @@ function App() {
                       <button
                         className="primary-button"
                         type="button"
-                        disabled={!extValid || !configValid || !!headerConfig.error || quickBusy}
+                        disabled={!extValid || !configValid || !!headerConfig.error || baseBusy}
                         onClick={() => void startExternal()}
                       >
                         {t.start}
@@ -2920,9 +3012,9 @@ function ResultRow({
                 <p className="evidence-note">
                   {localize(
                     t,
-                    `有效样本 ${analysis.used_outputs}/3 · 家族 ${analysis.family_prediction_name || '—'}。概率仅在参考库候选之间分配，库外模型也可能得到相近候选。`,
-                    `有效樣本 ${analysis.used_outputs}/3 · 家族 ${analysis.family_prediction_name || '—'}。機率僅在參考庫候選之間分配，庫外模型也可能得到相近候選。`,
-                    `${analysis.used_outputs}/3 usable samples · Family ${analysis.family_prediction_name || '—'}. Probabilities cover reference-bank candidates only; an unseen model can still rank close.`,
+                    `有效样本 ${analysis.used_outputs}/${r.samples.length} · 家族 ${analysis.family_prediction_name || '—'}。概率仅在参考库候选之间分配，库外模型也可能得到相近候选。`,
+                    `有效樣本 ${analysis.used_outputs}/${r.samples.length} · 家族 ${analysis.family_prediction_name || '—'}。機率僅在參考庫候選之間分配，庫外模型也可能得到相近候選。`,
+                    `${analysis.used_outputs}/${r.samples.length} usable samples · Family ${analysis.family_prediction_name || '—'}. Probabilities cover reference-bank candidates only; an unseen model can still rank close.`,
                   )}
                 </p>
               )}

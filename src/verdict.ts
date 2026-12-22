@@ -26,7 +26,8 @@ export function assessAccount(result: TargetResult): AccountVerdict | undefined 
   if (result.state === 'cancelled') return { automatic: 'pending', reason: 'cancelled' };
   const leaders = result.sampleLeaders;
   if (leaders && result.state !== 'failed') {
-    if (leaders.length !== 3 || leaders.some((x) => !x))
+    const expectedSamples = result.samples.length === 1 ? 1 : 3;
+    if (leaders.length !== expectedSamples || leaders.some((x) => !x))
       return { automatic: 'failed', reason: 'run-failed', failure: failureForResult(result) };
     if (!result.referenceFound) return { automatic: 'pending', reason: 'missing-reference' };
     const different = leaders.some((x) => x && modelId(x) !== modelId(result.target.model));
@@ -69,7 +70,7 @@ export function assessAccount(result: TargetResult): AccountVerdict | undefined 
       ? result.grade.score === 100
         ? 'passed'
         : 'missed'
-      : probeOutcome(result.probeMethod, sample.text);
+      : probeOutcome(result.probeMethod, sample.text, result.visionCode);
     return {
       automatic: result.probeMethod === 'ciallo' && probe === 'missed' ? 'degraded' : 'pending',
       reason: 'probe',
@@ -77,9 +78,10 @@ export function assessAccount(result: TargetResult): AccountVerdict | undefined 
     };
   }
   const analysis = result.analysis;
+  const requiredOutputs = result.samples.length === 1 ? 1 : 3;
   if (
     analysis?.decision !== 'scored' ||
-    analysis.used_outputs !== 3 ||
+    analysis.used_outputs !== requiredOutputs ||
     analysis.probability_status !== 'reference_calibrated'
   )
     return { automatic: 'pending', reason: 'insufficient' };

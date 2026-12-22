@@ -31,6 +31,15 @@ export function normalizeModelStem(raw: string): string {
     .replace(/\s+/g, '-');
 }
 
+function canonicalStem(stem: string): string {
+  return stem.replace(/(\d)\.(\d)/g, '$1-$2');
+}
+
+function stemsMatch(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  return canonicalStem(a) === canonicalStem(b);
+}
+
 function modelFamilyHint(stem: string): string | undefined {
   if (/claude/.test(stem)) return 'claude';
   if (/^gpt|^o[1345](?:-|$)|codex/.test(stem)) return 'gpt';
@@ -91,13 +100,10 @@ export function buildFingerprintConclusion(
     kind = 'out-of-bank';
   } else {
     const topStem = normalizeModelStem(top1.model || top1.display_name || '');
+    const displayStem = top1.display_name ? normalizeModelStem(top1.display_name) : '';
     const targetFam = modelFamilyHint(targetStem);
     const topFam = (top1.family || '').toLowerCase() || modelFamilyHint(topStem);
-    if (
-      topStem === targetStem ||
-      topStem.includes(targetStem) ||
-      targetStem.includes(topStem)
-    ) {
+    if (stemsMatch(topStem, targetStem) || stemsMatch(displayStem, targetStem)) {
       kind = 'match';
     } else if (targetFam && topFam && (topFam.includes(targetFam) || targetFam.includes(topFam))) {
       kind = 'family-downgrade';

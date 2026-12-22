@@ -11,6 +11,11 @@ export interface Model {
   efforts: string[];
   nativeEndpoints: string[];
 }
+export interface RouteGroup {
+  id: string;
+  name: string;
+  members: string[];
+}
 export type Badge = 'normal' | 'degraded' | 'limited';
 export interface Account {
   badge?: Badge;
@@ -125,6 +130,8 @@ export const singles = [
   'schedule',
   'pelican',
   'animation',
+  'toolcall',
+  'vision',
   'custom',
 ] as const;
 export const methods = ['smart', ...singles, 'combo'] as const;
@@ -153,6 +160,7 @@ export interface Step {
   state: TargetResult['state'];
   grade?: Grade;
   verdict?: AccountVerdict;
+  visionCode?: string;
   error?: string;
 }
 export type Skip = 'quota' | 'budget' | 'cooldown' | 'bank';
@@ -227,6 +235,8 @@ export interface TargetResult {
   service?: FailureKind | 'error';
   quotaChange?: { name: string; points: number }[];
   probeMethod?: ProbeMethod;
+  /** Expected 4-digit code for a dynamically rendered vision anti-drop probe. */
+  visionCode?: string;
   quota?: QuotaSnapshot;
   id: string;
   target: Target;
@@ -280,6 +290,7 @@ export interface Bootstrap {
   demo: boolean;
   models: Model[];
   accounts: Account[];
+  groups?: RouteGroup[];
   jobs: Job[];
   presets: Preset[];
   historyRevision: number;
@@ -295,7 +306,7 @@ export type Updates = Pick<Bootstrap, 'presets' | 'historyRevision' | 'monitorRu
   requestsToday?: number;
   liveMeters?: Record<string, QuotaMeter[]>;
   jobs?: Job[];
-  catalog?: Pick<Bootstrap, 'models' | 'accounts'>;
+  catalog?: Pick<Bootstrap, 'models' | 'accounts' | 'groups'>;
 };
 export type BankCheckResponse = Pick<Bootstrap, 'bank' | 'bankStatus' | 'bankUpdate'> & {
   checkAgainInMs: number | null;

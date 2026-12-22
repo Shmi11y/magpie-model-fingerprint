@@ -52,7 +52,7 @@ import {
   type RunSettings,
 } from './types';
 import { defaultSettings, readSettings } from './run-settings';
-import { demoModels, demoAccounts, demoHistory, demoAnalysis } from './demo';
+import { demoModels, demoAccounts, demoGroups, demoHistory, demoAnalysis } from './demo';
 import type {
   Account,
   BankUpdate,
@@ -61,6 +61,7 @@ import type {
   Model,
   Preset,
   Provenance,
+  RouteGroup,
   RunConfig,
   TargetResult,
   RunRequest,
@@ -124,6 +125,7 @@ export async function startServer(input: Options = {}) {
     bankUpdate: BankUpdate = { state: 'idle' };
   let models: Model[] = [],
     accounts: Account[] = [],
+    groups: RouteGroup[] = [],
     catalogError = '';
   let closed = false,
     creatingJob = false,
@@ -276,17 +278,19 @@ export async function startServer(input: Options = {}) {
     if (opt.demo) {
       models = demoModels;
       accounts = demoAccounts;
-      return { models, accounts };
+      groups = demoGroups;
+      return { models, accounts, groups };
     }
     try {
       const result = await gateway.catalog();
       models = result.models;
       accounts = badges.decorate(result.accounts);
+      groups = result.groups;
       catalogError = '';
       return result;
     } catch (e) {
       catalogError = gateway.redact(e);
-      return { models: [], accounts: [] };
+      return { models: [], accounts: [], groups: [] };
     }
   }
   // The SDK talks only to this private, one-shot, job-bound transport. It is
@@ -334,8 +338,8 @@ export async function startServer(input: Options = {}) {
           }
         })());
       try {
-        const payload = await boundedText(req, 16384);
-        if (payload.length > 16384) throw new Error('Sample request too large.');
+        const payload = await boundedText(req, 32768);
+        if (payload.length > 32768) throw new Error('Sample request too large.');
         const body = JSON.parse(payload);
         if (body.model !== result.target.model)
           throw new Error('Sample model does not match its job.');
@@ -590,6 +594,8 @@ export async function startServer(input: Options = {}) {
                   carwash: '开车',
                   candy: '21',
                   format: '{"odd":[9,25]}',
+                  toolcall: '{"tool":"fp_echo_code","args":{"code":"FP7391","n":42}}',
+                  vision: r.visionCode || '4829',
                   pelican:
                     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text x="20" y="50">Demo SVG</text></svg>',
                 };
@@ -1355,7 +1361,7 @@ export async function startServer(input: Options = {}) {
                 requestsToday: budget.today(),
                 monitorRunning,
                 liveMeters: opt.demo ? undefined : gateway.liveMeters,
-                ...(!catalogError && models.length ? { catalog: { models, accounts } } : {}),
+                ...(!catalogError && models.length ? { catalog: { models, accounts, groups } } : {}),
                 ...(url.searchParams.get('since') === String(historyRevision)
                   ? {}
                   : { jobs: store.list() }),
@@ -1406,12 +1412,12 @@ export async function startServer(input: Options = {}) {
                 );
               clearingHistory = true;
               try {
-                await store.clear();
+                await store.clear(true);
                 await presets.update(ACCOUNT_MONITOR_ID, (p) =>
                   p?.recheck ? { ...p, recheck: undefined } : p,
                 );
                 armSchedule();
-                response = json({ ok: true });
+                response = json({ ok: true, kept: store.jobs.size });
               } finally {
                 historyRevision++;
                 clearingHistory = false;
@@ -1647,8 +1653,9 @@ export async function startServer(input: Options = {}) {
                 };
                 tickets.set(id, ticket);
                 try {
-                  job.challenges[sampleIdx] = freshChallenge;
+                  const prevOverride = targetResult.verdict?.override;
                   if (opt.demo) {
+                    job.challenges[sampleIdx] = freshChallenge;
                     const count = freshChallenge.expected_count;
                     const nums = Array.from(
                       { length: count },
@@ -1673,6 +1680,8 @@ export async function startServer(input: Options = {}) {
                       model: targetResult.target.model,
                       provider: targetResult.target.model.split('/')[0],
                     };
+                    targetResult.state = 'completed';
+                    targetResult.error = null;
                     targetResult.analysis = demoAnalysis(targetResult.target.model, false);
                   } else {
                     const nextSample = await requestSample(
@@ -1690,6 +1699,7 @@ export async function startServer(input: Options = {}) {
                       },
                       freshChallenge,
                     );
+                    job.challenges[sampleIdx] = freshChallenge;
                     targetResult.samples[sampleIdx] = nextSample;
                     if (ticket.used) await Promise.race([ticket.done, Bun.sleep(3500)]);
                     const scoreable = targetResult.samples.filter(
@@ -1705,13 +1715,50 @@ export async function startServer(input: Options = {}) {
                         })),
                         { strict: job.config.strict },
                       );
+                      if (targetResult.target.account) {
+                        const leaf = (s: string) => s.trim().toLowerCase().split('/').at(-1);
+                        targetResult.sampleLeaders = targetResult.samples.map((s) => {
+                          if (s.state !== 'complete') return null;
+                          const one = engine.analyze(
+                            [{ text: s.text, expected_count: s.expected_count }],
+                            { strict: false },
+                          );
+                          if (!one.results?.length || !one.used_outputs) return null;
+                          targetResult.referenceFound =
+                            one.results.filter(
+                              (x) => leaf(x.model) === leaf(targetResult.target.model),
+                            ).length === 1;
+                          return one.results[0].model;
+                        });
+                      }
                     }
-                    targetResult.state = targetResult.samples.some((s) => s.state === 'failed')
-                      ? 'failed'
-                      : 'completed';
-                    targetResult.error = targetResult.samples.find((s) => s.error)?.error ?? null;
+                    const mismatch = targetResult.provenance.some((p) => p?.mismatch);
+                    const strictBad =
+                      job.config.strict &&
+                      targetResult.samples.some((s) => s.state !== 'complete');
+                    targetResult.state =
+                      mismatch ||
+                      strictBad ||
+                      targetResult.samples.some((s) => s.state === 'failed')
+                        ? 'failed'
+                        : 'completed';
+                    targetResult.error = mismatch
+                      ? 'Provider/model response does not match the requested target; result was not scored.'
+                      : strictBad
+                        ? 'Strict mode requires complete, untruncated samples.'
+                        : (targetResult.samples.find((s) => s.error)?.error ?? null);
                   }
+                  delete targetResult.verdict;
                   addAccountVerdicts(job);
+                  const refreshedVerdict = (targetResult as TargetResult).verdict;
+                  if (prevOverride && refreshedVerdict) {
+                    refreshedVerdict.override = prevOverride;
+                  }
+                  job.state = job.results.some((r) => r.state === 'failed')
+                    ? 'failed'
+                    : job.results.some((r) => r.state === 'cancelled')
+                      ? 'cancelled'
+                      : 'completed';
                   await badges.record(job, accounts);
                   await store.save(job);
                   historyRevision++;

@@ -23,6 +23,8 @@ export function methodLabel(method: TestMethod | undefined, locale: Locale) {
     carwash: tr('50 米洗车', '50 公尺洗車', 'Car wash'),
     candy: tr('糖果推理', '糖果推理', 'Candy puzzle'),
     format: tr('指令遵循', '指令遵循', 'Instructions'),
+    toolcall: tr('工具调用', '工具呼叫', 'Tool calling'),
+    vision: tr('视觉防丢图', '視覺防丟圖', 'Vision anti-drop'),
     pelican: tr('鹈鹕骑车 SVG', '鵜鶘騎車 SVG', 'Pelican SVG'),
   }[method ?? 'fingerprint'];
 }
@@ -97,6 +99,16 @@ export function methodHint(method: TestMethod, locale: Locale) {
       '檢查排序、篩選、平方及 JSON 格式。',
       'Check sorting, filtering, squares and JSON format.',
     ),
+    toolcall: tr(
+      '发送 1 个轻量工具定义，验证中转/渠道是否完整支持 tool_calls 参数传回。',
+      '發送 1 個輕量工具定義，驗證中轉/渠道是否完整支援 tool_calls 參數傳回。',
+      'Send one lightweight tool schema to verify tool_calls are not stripped or broken.',
+    ),
+    vision: tr(
+      '动态生成 4 位随机数字 PNG 小图，验证渠道是否支持视觉输入且未丢图。',
+      '動態產生 4 位隨機數字 PNG 小圖，驗證渠道是否支援視覺輸入且未丟圖。',
+      'Render a dynamic 4-digit PNG image to verify vision input works without image dropping.',
+    ),
     pelican: tr(
       '生成一幅 SVG，手动检查鸟喙、脚踏和车轮。',
       '產生一幅 SVG，手動檢查鳥喙、腳踏和車輪。',
@@ -133,6 +145,8 @@ export function MethodPicker({
     ciallo: tr('极低', '極低', 'Minimal'),
     carwash: tr('低', '低', 'Low'),
     format: tr('低', '低', 'Low'),
+    toolcall: tr('极低', '極低', 'Minimal'),
+    vision: tr('低', '低', 'Low'),
     candy: tr('中', '中', 'Medium'),
     fingerprint: tr('较高', '較高', 'Higher'),
     pelican: tr('高', '高', 'High'),
@@ -282,6 +296,18 @@ export function ProbeReply({ result, locale }: { result: TargetResult; locale: L
             <code>{{ carwash: '开车', candy: '21', format: '{"odd":[9,25]}' }[method]}</code>
           </p>
         )}
+      {result.state === 'completed' && method === 'toolcall' && (
+        <p>
+          {tr('期望调用', '期望呼叫', 'Expected call')} ·{' '}
+          <code>{'fp_echo_code({ code: "FP7391", n: 42 })'}</code>
+        </p>
+      )}
+      {result.state === 'completed' && method === 'vision' && result.visionCode && (
+        <p>
+          {tr('图片随机数字', '圖片隨機數字', 'Image digits')} ·{' '}
+          <code>{result.visionCode}</code>
+        </p>
+      )}
       {(method === 'pelican' || method === 'animation') && result.state === 'completed' ? (
         <>
           {image ? (

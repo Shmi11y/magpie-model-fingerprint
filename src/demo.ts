@@ -1,4 +1,4 @@
-import type { Account, Analysis, Job, Model, RunConfig } from './types';
+import type { Account, Analysis, Job, Model, RouteGroup, RunConfig } from './types';
 import { generateChallenges } from '../vendor/lmfpd-sdk/index.js';
 export const demoModels: Model[] = [
   {
@@ -28,6 +28,13 @@ export const demoModels: Model[] = [
     provider: 'google',
     efforts: [],
     nativeEndpoints: [],
+  },
+];
+export const demoGroups: RouteGroup[] = [
+  {
+    id: 'group/coding-mix',
+    name: 'Coding Mix (Demo)',
+    members: ['anthropic/claude-sonnet-4.6', 'openai/gpt-5.5', 'relay/claude-opus-4.7'],
   },
 ];
 export const demoAccounts: Account[] = [

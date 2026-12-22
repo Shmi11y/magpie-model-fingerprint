@@ -1123,6 +1123,7 @@ a.about-url:hover {
 .manual-workspace,
 .monitor-workspace,
 .monitor-setup form,
+.monitor-setup .monitor-form,
 .manual-setup,
 .monitor-models {
   display: grid;

@@ -2009,13 +2009,7 @@ export function AccountVerdicts({
                         }
                       };
                       return (
-                        <form
-                          className="remark-editor"
-                          onSubmit={(ev) => {
-                            ev.preventDefault();
-                            void saveRemark();
-                          }}
-                        >
+                        <div className="remark-editor">
                           <input
                             type="text"
                             maxLength={120}
@@ -2051,7 +2045,7 @@ export function AccountVerdicts({
                             {tr('取消', '取消', 'Cancel')}
                           </button>
                           {remarkError && <small className="bank-error">{remarkError}</small>}
-                        </form>
+                        </div>
                       );
                     })()}
                     <div className="lab-flex status-controls">

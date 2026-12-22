@@ -72,6 +72,7 @@ export function StrategyOptions({
   const valid = strategyError(settings);
   const groups: [string, SingleMethod[]][] = [
     [t('极速', 'Quick', '極速'), ['ciallo']],
+    [t('防阉割', 'Capabilities', '防閹割'), ['toolcall', 'vision']],
     [t('基础', 'Basic', '基礎'), ['carwash', 'ice', 'liars', 'format']],
     [t('推理', 'Reasoning'), ['candy', 'math', 'trace', 'zebra']],
     [t('深度', 'Deep'), ['fingerprint', 'ledger', 'schedule', 'pelican', 'animation']],

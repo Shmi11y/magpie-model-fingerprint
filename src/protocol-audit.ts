@@ -108,7 +108,8 @@ export function auditProtocol(r: TargetResult): ProtocolAudit {
   }
 
   // 3b. Fake-streaming detection (15 pts, zero extra requests)
-  const fakeStream = completed.some((s, i) => {
+  const fakeStream = r.samples.some((s, i) => {
+    if (s.state !== 'complete' && s.state !== 'truncated') return false;
     const p = provs[i];
     if (!p || s.raw_text.length < 100) return false;
     const totalMs =
