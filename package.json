@@ -1,7 +1,7 @@
 {
   "name": "magpie-model-fingerprint",
-  "version": "1.8.2",
-  "description": "Magpie 模型指纹 (Model Fingerprint) · 账号降智与限流检测、实时 5h/7d 额度条、全模式直通打标、Codex 彩色备注/排序/自动隔离、稳定度统计、防风控节流与 Webhook 推送",
+  "version": "1.9.0",
+  "description": "Magpie 模型指纹 (Model Fingerprint) · 账号降智与限流检测、外部接口直测、在线参考库、四态结论与协议/假流式审计、实时 5h/7d 额度条、60 格健康彩条、Codex 彩色备注/排序/隔离、防风控节流与 Webhook 推送",
   "type": "module",
   "license": "MIT",
   "main": "dist/plugin.js",
@@ -29,6 +29,12 @@
     "prepack": "bun run build"
   },
   "magpie": {
+    "name": "模型指纹 Model Fingerprint",
+    "summary": {
+      "en": "Model fingerprint for Magpie accounts and any external endpoint: degradation & rate-limit detection, online reference bank, Top-10 candidates, live 5h/7d quota, Codex remarks/ordering/quarantine, anti-risk pacing and webhooks.",
+      "zh": "Magpie 账号与外部接口的模型指纹检测：降智/限流识别、在线参考库、Top-10 候选排名、实时 5h/7d 额度、Codex 彩色备注/排序/隔离、防风控节流与 Webhook 推送。",
+      "zh-TW": "Magpie 帳號與外部介面的模型指紋檢測：降智/限流辨識、線上參考庫、Top-10 候選排名、即時 5h/7d 額度、Codex 彩色備註/排序/隔離、防風控節流與 Webhook 推播。"
+    },
     "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNiIgaGVpZ2h0PSIxNiIgdmlld0JveD0iMCAwIDE2IDE2Ij48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgwIDApIHNjYWxlKDEpIj48cGF0aCBkPSJNMS41IDVWM0ExLjUgMS41IDAgMCAxIDMgMS41aDJtNiAwaDJBMS41IDEuNSAwIDAgMSAxNC41IDN2Mm0wIDZ2MmExLjUgMS41IDAgMCAxLTEuNSAxLjVoLTJtLTYgMEgzQTEuNSAxLjUgMCAwIDEgMS41IDEzdi0yIE00LjUgOGEzLjUgMy41IDAgMCAxIDcgMHEwIDEuOS0uNTUgMy4xIE02LjEgMTFRNi41NSA5LjUgNi41NSA4YTEuNDUgMS40NSAwIDAgMSAyLjkgMHEwIDIuMTUtLjkgNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMS4yMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjwvc3ZnPg==",
     "page": {
       "title": "Model Fingerprint",

@@ -1,6 +1,7 @@
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { localDay } from './monitor-policy';
-import type { TargetResult, Skip, TokenUsage, Provenance } from './types';
+import type { Api, TargetResult, Skip, TokenUsage, Provenance } from './types';
+import { detectForeignUsageKeys } from './protocol-audit';
 
 type Counters = { day: string; counts: Record<string, number>; until: Record<string, number> };
 const empty = (): Counters => ({ day: localDay(Date.now()), counts: {}, until: {} });
@@ -71,9 +72,16 @@ export function retryTime(value: string | null, now = Date.now()) {
   const t = /^\d+$/.test(value) ? now + Number(value) * 1000 : Date.parse(value);
   return Number.isFinite(t) && t > now && t <= 8640000000000000 ? t : undefined;
 }
-export function readUsage(p: Provenance, event: any) {
+export function readUsage(p: Provenance, event: any, api?: Api) {
   const u = event?.response?.usage ?? event?.message?.usage ?? event?.usage;
   if (!u || typeof u !== 'object') return;
+  if (api) {
+    const foreign = detectForeignUsageKeys(api, u as Record<string, unknown>);
+    if (foreign.length) {
+      const merged = new Set([...(p.foreignUsageKeys ?? []), ...foreign]);
+      p.foreignUsageKeys = [...merged];
+    }
+  }
   const fields: TokenUsage = {
     input: u.input_tokens ?? u.prompt_tokens,
     output: u.output_tokens ?? u.completion_tokens,

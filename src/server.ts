@@ -3,8 +3,10 @@ import { readFile, mkdir, rename, unlink, access } from 'node:fs/promises';
 import { join, resolve, relative, isAbsolute, extname } from 'node:path';
 import {
   DEFAULT_DATA_URLS,
+  generateChallenges,
   loadDetector,
   parseNumbers,
+  requestSample,
   type Detector,
 } from '../vendor/lmfpd-sdk/index.js';
 import { migrateLegacyDataDir, options, type Options } from './config';
@@ -27,6 +29,8 @@ import { boundedText, BodyTooLargeError } from './http';
 import { classifyFailure } from './failure';
 import { normalizeChatStream } from './sse';
 import { requestHeaders } from './request-headers';
+import { EXTERNAL_PROVIDER, parseExternal, type ExternalRoute } from './external';
+import { redactJobForExport } from './export-redact';
 import {
   BANK_CHECK_INTERVAL_MS,
   BANK_RETRY_INTERVAL_MS,
@@ -87,6 +91,7 @@ type SampleTicket = {
   done: Promise<void>;
   finish: () => void;
   headers: Record<string, string>;
+  external?: ExternalRoute;
 };
 
 export async function startServer(input: Options = {}) {
@@ -105,6 +110,7 @@ export async function startServer(input: Options = {}) {
   const token = randomBytes(32).toString('hex');
   const active = new Map<string, AbortController>();
   const tickets = new Map<string, SampleTicket>();
+  const externalRoutes = new Map<string, ExternalRoute>();
   const listeners = new Map<string, Set<(job: Job) => void>>();
   const cachePath = join(opt.dataDir, 'reference.bin');
   const localSource = opt.bankSource && !/^https?:\/\//i.test(opt.bankSource);
@@ -129,6 +135,7 @@ export async function startServer(input: Options = {}) {
     for (const j of store.list()) {
       if (
         isTerminal(j) &&
+        !j.protected &&
         !active.has(j.id) &&
         Date.parse(j.finishedAt ?? j.createdAt) < Date.now() - retentionDays * 86400000
       ) {
@@ -145,6 +152,7 @@ export async function startServer(input: Options = {}) {
   const busy = () =>
     !!manualRound || active.size > 0 || creatingJob || clearingHistory || managingData;
   let modelCount: number | undefined;
+  let bankModels: string[] | undefined;
   const emit = (job: Job) => {
     for (const fn of listeners.get(job.id) || []) fn(job);
   };
@@ -187,6 +195,7 @@ export async function startServer(input: Options = {}) {
           if (cache !== cachePath) await rename(cache, cachePath);
           detector = next;
           modelCount = manifest?.modelCount;
+          bankModels = manifest?.models;
         } finally {
           if (cache !== cachePath) await unlink(cache).catch(() => {});
         }
@@ -251,7 +260,7 @@ export async function startServer(input: Options = {}) {
     return opt.demo
       ? { builtAt: 'Demo reference data', modelCount: 64 }
       : detector
-        ? { builtAt: detector.builtAt, modelCount }
+        ? { builtAt: detector.builtAt, modelCount, models: bankModels }
         : null;
   }
   async function bankStatus() {
@@ -303,6 +312,11 @@ export async function startServer(input: Options = {}) {
       if (!equal(key, ticket.secret)) return new Response('Unauthorized', { status: 401 });
       ticket.used = true;
       const { job, result, index, controller } = ticket;
+      const external = ticket.external;
+      const scrub = (e: unknown) => {
+        const text = gateway.redact(e);
+        return external ? text.replaceAll(external.apiKey, '[redacted]') : text;
+      };
       const provenance: Provenance = {
         session: `fp-${uuid()}`,
         requestedModel: result.target.model,
@@ -312,7 +326,8 @@ export async function startServer(input: Options = {}) {
       const finish = () =>
         (finishing ??= (async () => {
           try {
-            await gateway.route(provenance);
+            provenance.finishedAt ??= Date.now();
+            if (!external) await gateway.route(provenance);
             emit(job);
           } finally {
             ticket.finish();
@@ -332,52 +347,72 @@ export async function startServer(input: Options = {}) {
         if (match![2] !== expected) throw new Error('Sample protocol does not match its job.');
         const startedAt = Date.now();
         if (result.quota && result.quota.validUntil <= startedAt) delete result.quota;
-        const headers = new Headers(
-          gateway.headers({
-            'X-Magpie-Session': provenance.session,
-            ...(result.target.account
-              ? { 'X-Magpie-Account': accountHeader(result.target.account) }
-              : {}),
-          }),
-        );
+        const headers = external
+          ? new Headers({
+              'content-type': 'application/json',
+              authorization: `Bearer ${external.apiKey}`,
+              ...(result.api === 'messages' ? { 'x-api-key': external.apiKey } : {}),
+            })
+          : new Headers(
+              gateway.headers({
+                'X-Magpie-Session': provenance.session,
+                ...(result.target.account
+                  ? { 'X-Magpie-Account': accountHeader(result.target.account) }
+                  : {}),
+              }),
+            );
         for (const name of ['anthropic-version', 'anthropic-beta', 'accept']) {
           const value = req.headers.get(name);
           if (value) headers.set(name, value);
         }
         for (const [name, value] of Object.entries(ticket.headers)) headers.set(name, value);
         provenance.sentAt = Date.now();
-        const upstream = await fetch(`${gateway.url}/v1/${expected}`, {
-          method: 'POST',
-          headers,
-          body: payload,
-          signal: controller.signal,
-          redirect: 'error',
-          timeout: false,
-        });
+        const upstream = await fetch(
+          external ? `${external.url}/${expected}` : `${gateway.url}/v1/${expected}`,
+          {
+            method: 'POST',
+            headers,
+            body: external ? JSON.stringify({ ...body, model: external.model }) : payload,
+            signal: controller.signal,
+            redirect: 'error',
+            timeout: false,
+          },
+        );
         if (upstream.status === 429 || upstream.status === 503)
           provenance.retryAt = retryTime(upstream.headers.get('retry-after'));
-        provenance.provider = upstream.headers.get('X-Magpie-Provider') || undefined;
-        provenance.model = upstream.headers.get('X-Magpie-Model') || undefined;
+        provenance.provider = external
+          ? EXTERNAL_PROVIDER
+          : upstream.headers.get('X-Magpie-Provider') || undefined;
+        provenance.model = external
+          ? external.model
+          : upstream.headers.get('X-Magpie-Model') || undefined;
         const turnState = upstream.headers.get('x-codex-turn-state');
         if (turnState) provenance.turnStateBytes = turnState.length;
         const safetyBuf =
           upstream.headers.get('x-codex-safety-buffering') ||
           upstream.headers.get('safety-buffering');
         if (safetyBuf) provenance.safetyBuffering = safetyBuf.slice(0, 64);
-        provenance.mismatch = !!(
-          (provenance.model && provenance.model !== result.target.model) ||
-          (provenance.provider && provenance.provider !== result.target.model.split('/')[0])
-        );
+        provenance.mismatch =
+          !external &&
+          !!(
+            (provenance.model && provenance.model !== result.target.model) ||
+            (provenance.provider && provenance.provider !== result.target.model.split('/')[0])
+          );
         if (!upstream.ok || !upstream.body) {
           provenance.httpStatus = upstream.status;
           // Keep only a safe category, never forward or persist the gateway error body.
           const detail = await boundedText(upstream, 16384).catch(() => '');
           provenance.failure = classifyFailure(detail, upstream.status);
           await finish();
+          const snippet = external
+            ? scrub(detail.replace(/\s+/g, ' ').trim().slice(0, 240))
+            : '';
           return json(
             {
               error: {
-                message: `Magpie returned HTTP ${upstream.status}. Inspect Magpie's request log for details.`,
+                message: external
+                  ? `Endpoint returned HTTP ${upstream.status}${snippet ? `: ${snippet}` : ''}`
+                  : `Magpie returned HTTP ${upstream.status}. Inspect Magpie's request log for details.`,
               },
             },
             upstream.ok ? 502 : upstream.status,
@@ -397,6 +432,8 @@ export async function startServer(input: Options = {}) {
         const reader = responseBody.getReader();
         let lastEmit = 0;
         let firstTextAt = 0;
+        let lastTextAt = 0;
+        let textChunks = 0;
         let firstCount = 0;
         const decoder = new TextDecoder();
         const recordChunk = (bytes: Uint8Array) => {
@@ -416,7 +453,7 @@ export async function startServer(input: Options = {}) {
             if (!line.startsWith('data:')) continue;
             try {
               const event = JSON.parse(line.slice(5));
-              readUsage(provenance, event);
+              readUsage(provenance, event, result.api);
               const error = event.response?.error ?? (event.type === 'error' ? event : event.error);
               if (error) {
                 const status = event.status ?? error.status ?? event.error?.status;
@@ -440,6 +477,8 @@ export async function startServer(input: Options = {}) {
           sample.count = parseNumbers(text).length;
           if (text.length > initialLength) {
             const now = Date.now();
+            textChunks++;
+            lastTextAt = now;
             if (!firstTextAt) {
               firstTextAt = now;
               firstCount = sample.count;
@@ -447,6 +486,8 @@ export async function startServer(input: Options = {}) {
               provenance.numbersPerSecond =
                 ((sample.count - firstCount) * 1000) / (now - firstTextAt);
             }
+            provenance.streamChunks = textChunks;
+            provenance.streamSpanMs = Math.max(0, lastTextAt - firstTextAt);
           }
           if (Date.now() - lastEmit > 150) {
             lastEmit = Date.now();
@@ -462,7 +503,7 @@ export async function startServer(input: Options = {}) {
                   const tail = lineBuffer.trim().replace(/^data:\s*/, '');
                   if (tail && tail !== '[DONE]') {
                     const e = JSON.parse(tail);
-                    readUsage(provenance, e);
+                    readUsage(provenance, e, result.api);
                     if (e?.error) provenance.failure ??= classifyFailure(e.error);
                   }
                 } catch {
@@ -505,7 +546,7 @@ export async function startServer(input: Options = {}) {
             error: {
               message: controller.signal.aborted
                 ? 'Detection cancelled or deadline exceeded.'
-                : gateway.redact(e),
+                : scrub(e),
             },
           },
           502,
@@ -634,6 +675,7 @@ export async function startServer(input: Options = {}) {
                 done,
                 finish,
                 headers,
+                external: externalRoutes.get(root.id),
               };
               tickets.set(id, ticket);
               return {
@@ -673,6 +715,7 @@ export async function startServer(input: Options = {}) {
       job.error = gateway.redact(e);
     } finally {
       clearTimeout(timer);
+      externalRoutes.delete(job.id);
       if (controller.signal.aborted && !job.error)
         job.error = errorText(controller.signal.reason || 'Cancelled');
       for (const [id, t] of tickets)
@@ -700,8 +743,9 @@ export async function startServer(input: Options = {}) {
       addAccountVerdicts(job);
       const prior = store.list().filter((j) => j.id !== job.id);
       const finishedJob = { ...job, state: nextState };
-      await badges.record(finishedJob, accounts);
+      if (!job.external) await badges.record(finishedJob, accounts);
       if (
+        !job.external &&
         opt.syncAliases &&
         !opt.demo &&
         nextState !== 'cancelled' &&
@@ -718,7 +762,7 @@ export async function startServer(input: Options = {}) {
       }
       job.state = nextState;
       job.finishedAt = new Date().toISOString();
-      job.changes = changesFor(job, prior);
+      job.changes = job.external ? [] : changesFor(job, prior);
       const scheduled = job.preset?.id === ACCOUNT_MONITOR_ID;
       // The first scheduled round also reports existing issues seen only in manual history.
       if (scheduled && job.state === 'completed') {
@@ -776,6 +820,27 @@ export async function startServer(input: Options = {}) {
   ): Promise<Job | undefined> {
     const { headers = {}, preset, waitForFinish, recycle, round, onLaunch } = options;
     let { cat } = options;
+    let external: ExternalRoute | undefined;
+    if ((config as RunRequest).external !== undefined) {
+      if (preset) throw new RequestError('External endpoints cannot be scheduled.', 400);
+      let parsed: ReturnType<typeof parseExternal>;
+      try {
+        parsed = parseExternal((config as RunRequest).external);
+      } catch (error) {
+        throw new RequestError(errorText(error), 400);
+      }
+      external = parsed.route;
+      cat = parsed.cat;
+      const { external: _drop, headers: _h, ...rest } = config as RunRequest;
+      config = {
+        ...rest,
+        targets: [{ model: parsed.cat.models[0].id }],
+        account: undefined,
+        accountName: undefined,
+        api: parsed.api,
+        effort: '',
+      };
+    }
     if (store.jobs.size >= 200 && !recycle)
       throw new RequestError(
         'History limit reached (200 batches). Export and delete older batches first.',
@@ -789,7 +854,7 @@ export async function startServer(input: Options = {}) {
     const job = createJob(config, cat.models, '', cat.accounts);
     // The saved daily cap applies to quick checks and manual retries as well.
     const cap = presets.get(ACCOUNT_MONITOR_ID)?.config.accountLimit;
-    if (cap) job.config.accountLimit = Math.min(cap, job.config.accountLimit || cap);
+    if (cap && !external) job.config.accountLimit = Math.min(cap, job.config.accountLimit || cap);
     if (Object.keys(headers).length) job.config.headerNames = Object.keys(headers);
     const needsBank =
       !job.results[0]?.probeMethod &&
@@ -819,8 +884,13 @@ export async function startServer(input: Options = {}) {
       if (round.batch) job.batch = round.batch;
     }
     if (opt.demo) job.demo = true;
+    if (external) {
+      job.external = { baseUrl: external.url, model: external.model };
+      externalRoutes.set(job.id, external);
+    }
     await store.save(job);
     if (closed || (preset && presets.get(preset.id) !== preset)) {
+      externalRoutes.delete(job.id);
       await store.remove(job.id);
       if (closed) throw new RequestError('Plugin service stopped', 503);
       return;
@@ -1532,12 +1602,142 @@ export async function startServer(input: Options = {}) {
               if (count > 0) historyRevision++;
               response = json({ ok: true, count });
             } else {
-              const m = path.match(/^\/api\/jobs\/([\w-]+)(?:\/(cancel|events|export|ack))?$/);
+              const redrawMatch = path.match(
+                /^\/api\/jobs\/([\w-]+)\/results\/([\w-]+)\/samples\/(\d+)\/redraw$/,
+              );
+              if (redrawMatch && req.method === 'POST') {
+                if (busy())
+                  return json({ error: 'A detection batch is already running.' }, 409, cors);
+                const job = store.jobs.get(redrawMatch[1]);
+                if (!job || !isTerminal(job))
+                  return json({ error: 'Job not found or still running.' }, 404, cors);
+                if (job.external)
+                  return json({ error: 'External jobs cannot be redrawn without re-entering API key.' }, 400, cors);
+                const targetResult = job.results.find((r) => r.id === redrawMatch[2]);
+                const sampleIdx = Number(redrawMatch[3]);
+                if (
+                  !targetResult ||
+                  targetResult.probeMethod ||
+                  targetResult.steps ||
+                  !Number.isInteger(sampleIdx) ||
+                  sampleIdx < 0 ||
+                  sampleIdx >= targetResult.samples.length
+                )
+                  return json({ error: 'Invalid sample target.' }, 400, cors);
+                const engine = opt.demo ? undefined : await ensureDetector('cached');
+                if (!opt.demo && !engine)
+                  return json({ error: 'Reference data unavailable.' }, 503, cors);
+                const [freshChallenge] = generateChallenges(1);
+                const controller = new AbortController();
+                const id = uuid();
+                let finishTicket!: () => void;
+                const done = new Promise<void>((resolve) => {
+                  finishTicket = resolve;
+                });
+                const ticket: SampleTicket = {
+                  job,
+                  result: targetResult,
+                  index: sampleIdx,
+                  secret: randomBytes(32).toString('hex'),
+                  controller,
+                  used: false,
+                  done,
+                  finish: finishTicket,
+                  headers: {},
+                };
+                tickets.set(id, ticket);
+                try {
+                  job.challenges[sampleIdx] = freshChallenge;
+                  if (opt.demo) {
+                    const count = freshChallenge.expected_count;
+                    const nums = Array.from(
+                      { length: count },
+                      (_, n) => 1 + ((n * 149 + n * n * 19 + sampleIdx * 43 + Date.now() % 97) % 355),
+                    );
+                    targetResult.samples[sampleIdx] = {
+                      state: 'complete',
+                      text: nums.join(', '),
+                      raw_text: nums.join(', '),
+                      count,
+                      expected_count: count,
+                      first_byte_ms: 540,
+                      response_model: targetResult.target.model.split('/')[1],
+                      response_id: 'demo-redraw',
+                      error: null,
+                    };
+                    targetResult.provenance[sampleIdx] = {
+                      sentAt: Date.now() - 1800,
+                      finishedAt: Date.now(),
+                      session: `demo-redraw-${sampleIdx}`,
+                      requestedModel: targetResult.target.model,
+                      model: targetResult.target.model,
+                      provider: targetResult.target.model.split('/')[0],
+                    };
+                    targetResult.analysis = demoAnalysis(targetResult.target.model, false);
+                  } else {
+                    const nextSample = await requestSample(
+                      {
+                        baseUrl: `http://127.0.0.1:${transport.port}/sample/${id}/v1`,
+                        apiKey: ticket.secret,
+                        model: targetResult.target.model,
+                        api: targetResult.api,
+                        effort: job.config.effort,
+                        serviceTier: job.config.serviceTier,
+                        strict: job.config.strict,
+                        count: 1,
+                        parallel: 1,
+                        stream: true,
+                      },
+                      freshChallenge,
+                    );
+                    targetResult.samples[sampleIdx] = nextSample;
+                    if (ticket.used) await Promise.race([ticket.done, Bun.sleep(3500)]);
+                    const scoreable = targetResult.samples.filter(
+                      (s) =>
+                        s.state === 'complete' ||
+                        (!job.config.strict && s.state === 'truncated'),
+                    );
+                    if (scoreable.length > 0 && engine) {
+                      targetResult.analysis = engine.analyze(
+                        scoreable.map((s) => ({
+                          text: s.text,
+                          expected_count: s.expected_count,
+                        })),
+                        { strict: job.config.strict },
+                      );
+                    }
+                    targetResult.state = targetResult.samples.some((s) => s.state === 'failed')
+                      ? 'failed'
+                      : 'completed';
+                    targetResult.error = targetResult.samples.find((s) => s.error)?.error ?? null;
+                  }
+                  addAccountVerdicts(job);
+                  await badges.record(job, accounts);
+                  await store.save(job);
+                  historyRevision++;
+                  emit(job);
+                  response = json(job);
+                } finally {
+                  tickets.delete(id);
+                  ticket.finish();
+                }
+              } else {
+              const m = path.match(/^\/api\/jobs\/([\w-]+)(?:\/(cancel|events|export|ack|protect))?$/);
               const job = m ? store.jobs.get(m[1]) : undefined;
               if (!job) return json({ error: 'Job not found' }, 404, cors);
               if (managingData && req.method !== 'GET')
                 throw new RequestError('Wait for the current operation.', 409);
-              if (m![2] === 'ack' && req.method === 'POST') {
+              if (m![2] === 'protect' && req.method === 'POST') {
+                const body = JSON.parse(await boundedText(req, 512)) as { protected?: unknown };
+                const flag = Boolean(body?.protected);
+                const updated = await store.update(job.id, (current) => ({
+                  ...current,
+                  protected: flag || undefined,
+                }));
+                if (!updated) throw new RequestError('Job not found', 404);
+                historyRevision++;
+                response = json({ ok: true, protected: flag });
+              } else if (m![2] === 'ack' && req.method === 'POST') {
                 const updated = await store.update(job.id, (current) =>
                   current.alert === 'unread' ? { ...current, alert: 'read' } : current,
                 );
@@ -1547,17 +1747,19 @@ export async function startServer(input: Options = {}) {
               } else if (m![2] === 'cancel' && req.method === 'POST') {
                 active.get(job.id)?.abort(new Error('Cancelled by user'));
                 response = json(job);
-              } else if (m![2] === 'export' && req.method === 'GET')
+              } else if (m![2] === 'export' && req.method === 'GET') {
+                const redact = url.searchParams.get('redact') === '1';
+                const payload = redact ? redactJobForExport(job) : job;
                 response = new Response(
-                  JSON.stringify({ schema: 'magpie-fingerprint/v1', ...job }, null, 2),
+                  JSON.stringify({ schema: 'magpie-fingerprint/v1', ...payload }, null, 2),
                   {
                     headers: {
                       'content-type': 'application/json',
-                      'content-disposition': `attachment; filename="fingerprint-${job.id}.json"`,
+                      'content-disposition': `attachment; filename="fingerprint-${job.id}${redact ? '-redacted' : ''}.json"`,
                     },
                   },
                 );
-              else if (m![2] === 'events' && req.method === 'GET') {
+              } else if (m![2] === 'events' && req.method === 'GET') {
                 if ((listeners.get(job.id)?.size || 0) >= 6)
                   return json({ error: 'Too many event subscribers.' }, 429, cors);
                 const encoder = new TextEncoder();
@@ -1630,6 +1832,7 @@ export async function startServer(input: Options = {}) {
                 historyRevision++;
                 response = json({ ok: true });
               } else response = json({ error: 'Method not allowed' }, 405);
+              }
             }
             for (const [k, v] of Object.entries(cors)) response.headers.set(k, v);
             return response;

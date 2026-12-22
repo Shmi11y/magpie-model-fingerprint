@@ -169,7 +169,7 @@ test('an explicit download installs a usable snapshot without sending model requ
     const response = await f.api('bank/download', { method: 'POST' });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      bank: { builtAt: 'test-snapshot', modelCount: 0 },
+      bank: { builtAt: 'test-snapshot', modelCount: 0, models: [] },
       bankStatus: { state: 'ready' },
     });
     expect(Buffer.from(await f.cachedBytes())).toEqual(cacheFixture());

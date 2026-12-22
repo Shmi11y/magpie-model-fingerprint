@@ -5,5 +5,16 @@ export default defineConfig({
   root: 'web',
   base: './',
   plugins: [react()],
-  build: { outDir: '../dist/ui', emptyOutDir: true },
+  build: {
+    outDir: '../dist/ui',
+    emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'react-vendor': ['react', 'react-dom'],
+          'icons-vendor': ['@phosphor-icons/react'],
+        },
+      },
+    },
+  },
 });

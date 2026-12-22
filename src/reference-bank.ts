@@ -29,7 +29,15 @@ export async function readBankManifest(path: string) {
     if ((await file.read(bytes)).bytesRead !== length)
       throw new Error('Truncated reference cache manifest');
     const manifest = JSON.parse(bytes.toString('utf8')) as Manifest;
-    return { length, modelCount: manifest.models?.length, version: bankVersion(manifest) };
+    const models = (manifest.models ?? [])
+      .map((m) => (m && typeof m === 'object' ? (m as { id?: unknown }).id : m))
+      .filter((id): id is string => typeof id === 'string' && !!id);
+    return {
+      length,
+      modelCount: manifest.models?.length,
+      models,
+      version: bankVersion(manifest),
+    };
   } finally {
     await file.close();
   }

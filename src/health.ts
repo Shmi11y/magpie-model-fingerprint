@@ -317,3 +317,52 @@ export function poolStabilityReport(
   }
   return { windowDays, ranking, hourlyIssues, peakHour, peakCount, totalIssues };
 }
+
+export type TimelineBarState = 'normal' | 'degraded' | 'limited' | 'failed';
+
+export interface TimelineBar {
+  jobId: string;
+  at: string;
+  model: string;
+  state: TimelineBarState;
+  label: string;
+}
+
+/** Build chronological PAST -> NOW health cells (up to `maxBars`) for one provider account. */
+export function accountTimelineBars(
+  jobs: Job[],
+  provider: string,
+  account: string,
+  maxBars = 60,
+): TimelineBar[] {
+  const items: (TimelineBar & { ts: number })[] = [];
+  for (const job of jobs) {
+    if (job.demo || job.state === 'cancelled' || job.state === 'interrupted') continue;
+    const at = job.finishedAt ?? job.createdAt;
+    const ts = Date.parse(at);
+    if (!Number.isFinite(ts)) continue;
+    for (const r of job.results) {
+      if (r.target.account !== account || r.target.model.split('/')[0] !== provider) continue;
+      if (r.skip || r.state === 'cancelled' || r.quota?.state === 'empty') continue;
+      const v = r.verdict;
+      if (!v && r.state !== 'failed') continue;
+      const status = v?.override?.status ?? v?.automatic;
+      let state: TimelineBarState = 'normal';
+      if (v?.failure === 'rate' || v?.failure === 'limited' || v?.failure === 'available429')
+        state = 'limited';
+      else if (status === 'degraded' || (!v?.override && v?.probe === 'missed')) state = 'degraded';
+      else if (status === 'failed' || r.state === 'failed') state = 'failed';
+      else state = 'normal';
+      items.push({
+        jobId: job.id,
+        at,
+        ts,
+        model: r.target.model,
+        state,
+        label: status ?? r.state,
+      });
+    }
+  }
+  items.sort((a, b) => a.ts - b.ts);
+  return items.slice(-maxBars).map(({ ts: _ts, ...bar }) => bar);
+}

@@ -53,11 +53,17 @@ export interface RunConfig {
   targetParallel: number;
   sampleParallel: number;
   paceSeconds?: number;
+  /** Fingerprint sample count: 3 (standard), 1 (quick), or 'auto' (1 round, escalate to 3 if suspicious). */
+  fingerprintRounds?: 1 | 3 | 'auto';
   deadlineSeconds: number;
   /** History records names only; header values stay in the active run. */
   headerNames?: string[];
 }
-export type RunRequest = RunConfig & { headers?: Record<string, string> };
+export type RunRequest = RunConfig & {
+  headers?: Record<string, string>;
+  /** Test a direct endpoint instead of a Magpie route; the key stays in memory only. */
+  external?: import('./external').ExternalTarget;
+};
 export type RunSettings = Omit<RunConfig, 'targets' | 'account' | 'accountName' | 'headerNames'>;
 export interface PresetInput {
   name: string;
@@ -80,6 +86,8 @@ export interface Preset extends PresetInput {
 }
 export interface Provenance {
   sentAt?: number;
+  /** When the reply finished streaming (or failed), for duration and tok/s. */
+  finishedAt?: number;
   usage?: TokenUsage;
   retryAt?: number;
   httpStatus?: number;
@@ -95,6 +103,11 @@ export interface Provenance {
   streamNormalization?: 'chat-done-after-stop';
   turnStateBytes?: number;
   safetyBuffering?: string;
+  /** Usage keys belonging to a different API protocol (e.g. Anthropic cache fields on OpenAI). */
+  foreignUsageKeys?: string[];
+  /** Number of SSE text delta chunks observed and elapsed ms between first and last text chunk. */
+  streamChunks?: number;
+  streamSpanMs?: number;
 }
 export type VerdictStatus = 'normal' | 'degraded' | 'pending' | 'failed';
 export const singles = [
@@ -150,6 +163,10 @@ export const requestsPerTarget = (method?: TestMethod) =>
   !method || method === 'fingerprint' ? 3 : 1;
 export type ProbeOutcome = 'passed' | 'missed' | 'visual';
 export function requestRange(settings: RunSettings, n = 1) {
+  if (!settings.method || settings.method === 'fingerprint') {
+    if (settings.fingerprintRounds === 1) return String(n);
+    if (settings.fingerprintRounds === 'auto') return n > 0 ? n + '–' + n * 3 : '0';
+  }
   const count =
     settings.method === 'combo'
       ? (settings.selectedTests ?? []).reduce((v, m) => v + requestsPerTarget(m), 0)
@@ -204,6 +221,8 @@ export interface TargetResult {
   skip?: Skip;
   audit?: boolean;
   recheck?: boolean;
+  /** True when an 'auto' 1-round fingerprint escalated to 3 rounds. */
+  escalatedFrom?: number;
   retryAt?: number;
   service?: FailureKind | 'error';
   quotaChange?: { name: string; points: number }[];
@@ -235,6 +254,10 @@ export interface Job {
   challenges: Challenge[];
   results: TargetResult[];
   bank: { builtAt: string; sdk: string };
+  /** Set for direct endpoint tests; never contains the API key. */
+  external?: { baseUrl: string; model: string };
+  /** Skip automatic history retention cleanup when true. */
+  protected?: boolean;
   error?: string;
   demo?: boolean;
   preset?: { id: string; name: string };
@@ -261,7 +284,7 @@ export interface Bootstrap {
   presets: Preset[];
   historyRevision: number;
   monitorRunning: boolean;
-  bank: { builtAt: string; modelCount?: number } | null;
+  bank: { builtAt: string; modelCount?: number; models?: string[] } | null;
   bankStatus: { state: 'missing' | 'cached' | 'ready' };
   bankUpdate: BankUpdate;
   localBank: boolean;

@@ -178,8 +178,13 @@ test('POST /api/monitor/exclude supports batch keys array', async () => {
       }),
     });
     expect(saveRes.ok).toBe(true);
-    // Wait for initial demo round to finish
-    for (let i = 0; i < 120; i++) {
+    // Pause the monitor immediately and wait for any in-flight demo round to settle
+    await fetch(`${origin}/api/monitor`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'pause' }),
+    });
+    for (let i = 0; i < 160; i++) {
       const b = (await (await fetch(`${origin}/api/bootstrap`, { headers })).json()) as {
         monitorRunning: boolean;
       };

@@ -10,6 +10,7 @@ import { MAX_TARGETS, questionVersion } from './types';
 import { readSettings } from './run-settings';
 import { prompts } from './probes';
 import { requestProbe } from './probe-request';
+import { buildFingerprintConclusion } from './fingerprint-verdict';
 import type {
   Account,
   Api,
@@ -200,7 +201,9 @@ export function createJob(
             prompt: normalizedConfig.question?.prompt ?? prompts[probeMethod],
           },
         ]
-      : generateChallenges(3);
+      : normalizedConfig.fingerprintRounds === 1 || normalizedConfig.fingerprintRounds === 'auto'
+        ? generateChallenges(1)
+        : generateChallenges(3);
   const results: TargetResult[] = normalizedConfig.targets.map((target, index) => {
     const model = models.find((candidate) => candidate.id === target.model)!;
     const quota = accounts.find(
@@ -358,7 +361,8 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
       const strictInvalid =
         !result.probeMethod &&
         job.config.strict &&
-        (result.samples.length !== 3 ||
+        (result.samples.length !==
+          (job.config.fingerprintRounds === 1 || job.config.fingerprintRounds === 'auto' ? 1 : 3) ||
           result.samples.some((sample) => sample.state !== 'complete'));
       if (
         !result.probeMethod &&
@@ -373,6 +377,101 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
           scoreable.map((sample) => ({ text: sample.text, expected_count: sample.expected_count })),
           { strict: job.config.strict },
         );
+        // Auto-escalate: 1-round fingerprint checks expand to 3 rounds when uncertain or mismatched.
+        if (
+          job.config.fingerprintRounds === 'auto' &&
+          result.samples.length === 1 &&
+          !result.escalatedFrom &&
+          deps.detector &&
+          !deps.signal.aborted
+        ) {
+          const firstVerdict = buildFingerprintConclusion(result);
+          const strongMatch =
+            firstVerdict?.kind === 'match' &&
+            (firstVerdict.marginUnit !== 'pct' ||
+              firstVerdict.margin == null ||
+              firstVerdict.margin >= 15);
+          if (!strongMatch) {
+            result.escalatedFrom = 1;
+            const extraChallenges = generateChallenges(2);
+            while (job.challenges.length < 3) {
+              const next = extraChallenges[job.challenges.length - 1];
+              if (!next) break;
+              job.challenges.push(next);
+            }
+            for (let ei = 1; ei < 3; ei++) {
+              const ch = job.challenges[ei];
+              if (!ch) continue;
+              result.samples[ei] = queuedSample(ch);
+              result.provenance[ei] = { session: '', requestedModel: result.target.model };
+            }
+            await update(deps);
+            for (let ei = 1; ei < 3; ei++) {
+              const ch = job.challenges[ei];
+              if (!ch) continue;
+              if (deps.signal.aborted) {
+                result.samples[ei] = cancelledSample(ch);
+                continue;
+              }
+              try {
+                const endpoint = deps.sampleEndpoint(result, ei);
+                const baseConfig: DetectConfig = {
+                  baseUrl: endpoint.baseUrl,
+                  apiKey: endpoint.apiKey,
+                  model: result.target.model,
+                  api: result.api,
+                  effort: job.config.effort,
+                  serviceTier: job.config.serviceTier,
+                  strict: job.config.strict,
+                  count: 3,
+                  parallel: 1,
+                  stream: true,
+                };
+                result.samples[ei] = { ...result.samples[ei], state: 'waiting' };
+                await update(deps);
+                const extraSample = await sampleFn(baseConfig, ch, deps.signal);
+                extraSample.first_byte_ms ??= result.samples[ei].first_byte_ms;
+                result.samples[ei] = extraSample;
+                if (deps.afterSample) await deps.afterSample(result, ei);
+                await update(deps);
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                result.samples[ei] = {
+                  ...result.samples[ei],
+                  state: deps.signal.aborted ? 'cancelled' : 'failed',
+                  error: msg,
+                };
+                result.error ??= msg;
+                await update(deps);
+              }
+            }
+            const rescored = result.samples.filter(
+              (s) => s.state === 'complete' || (!job.config.strict && s.state === 'truncated'),
+            );
+            if (rescored.length > 0 && !deps.signal.aborted) {
+              result.analysis = deps.detector.analyze(
+                rescored.map((s) => ({ text: s.text, expected_count: s.expected_count })),
+                { strict: job.config.strict },
+              );
+              if (result.target.account) {
+                const det = deps.detector;
+                const leaf = (s: string) => s.trim().toLowerCase().split('/').at(-1);
+                result.sampleLeaders = result.samples.map((s) => {
+                  if (s.state !== 'complete') return null;
+                  const one = det.analyze(
+                    [{ text: s.text, expected_count: s.expected_count }],
+                    { strict: false },
+                  );
+                  if (!one.results?.length || !one.used_outputs) return null;
+                  result.referenceFound =
+                    one.results.filter((x) => leaf(x.model) === leaf(result.target.model))
+                      .length === 1;
+                  return one.results[0].model;
+                });
+              }
+            }
+          }
+        }
       } else if (aborted || cancelled) {
         result.error =
           deps.signal.reason instanceof Error

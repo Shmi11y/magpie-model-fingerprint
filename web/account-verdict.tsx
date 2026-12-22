@@ -2,6 +2,7 @@ import { StatusBadge, stripLegacyLabel } from './badge';
 import { seriesByAccount, Trend, score, statusOf } from './telemetry';
 import {
   accountHealth,
+  accountTimelineBars,
   performanceByResult,
   poolStabilityReport,
   healthFlags,
@@ -1320,6 +1321,15 @@ export function AccountVerdicts({
                         <span className="insight-rank-name" title={item.id}>
                           {clean}
                         </span>
+                        <span className="tl-mini-strip" aria-hidden="true">
+                          {accountTimelineBars(jobs, provider, item.id, 20).map((b, bi) => (
+                            <i
+                              key={b.jobId + '-' + bi}
+                              className={'tl-cell ' + b.state}
+                              title={`${b.at.slice(0, 16).replace('T', ' ')} · ${b.label}`}
+                            />
+                          ))}
+                        </span>
                         <span className="insight-bar-track" aria-hidden="true">
                           <i
                             className={
@@ -2097,6 +2107,27 @@ export function AccountVerdicts({
                         health={currentRow.health[models.indexOf(model)]!}
                       />
                     )}
+                    {(() => {
+                      const bars = accountTimelineBars(jobs, account.provider, account.id, 60);
+                      if (!bars.length) return null;
+                      return (
+                        <div className="timeline-card">
+                          <div className="timeline-head">
+                            <span>{tr('健康彩条（最近 60 次）', '健康彩條（最近 60 次）', 'Health strip (last 60)')}</span>
+                            <small>PAST → NOW</small>
+                          </div>
+                          <div className="timeline-strip" role="img" aria-label={tr('账号历史健康彩条', '帳號歷史健康彩條', 'Account health timeline')}>
+                            {bars.map((b, i) => (
+                              <i
+                                key={b.jobId + '-' + i}
+                                className={'tl-cell ' + b.state}
+                                title={`${b.at.slice(0, 16).replace('T', ' ')} · ${b.model} · ${b.label}`}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
                     {entry && !entry.result.probeMethod && !entry.result.steps && (
                       <EvidencePanel
                         points={points}

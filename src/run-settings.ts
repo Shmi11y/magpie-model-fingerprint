@@ -24,12 +24,19 @@ export function commonEfforts(models: Model[]) {
 export function readSettings(input: RunSettings, models?: Model[]): RunSettings {
   if (!input || typeof input !== 'object' || Array.isArray(input))
     throw new Error('Invalid detection settings');
-  const { api, effort, serviceTier, strict, targetParallel, sampleParallel, paceSeconds, deadlineSeconds } =
+  const { api, effort, serviceTier, strict, targetParallel, sampleParallel, paceSeconds, fingerprintRounds, deadlineSeconds } =
     input;
   if (!Number.isInteger(targetParallel) || targetParallel < 1 || targetParallel > 3)
     throw new Error('targetParallel must be 1 to 3');
   if (!Number.isInteger(sampleParallel) || sampleParallel < 1 || sampleParallel > 3)
     throw new Error('sampleParallel must be 1 to 3');
+  if (
+    fingerprintRounds !== undefined &&
+    fingerprintRounds !== 1 &&
+    fingerprintRounds !== 3 &&
+    fingerprintRounds !== 'auto'
+  )
+    throw new Error('fingerprintRounds must be 1, 3, or auto');
   if (
     paceSeconds !== undefined &&
     (!Number.isInteger(paceSeconds) || paceSeconds < 0 || paceSeconds > 60)
@@ -82,6 +89,7 @@ export function readSettings(input: RunSettings, models?: Model[]): RunSettings 
     targetParallel,
     sampleParallel,
     ...(paceSeconds !== undefined ? { paceSeconds } : {}),
+    ...(fingerprintRounds !== undefined ? { fingerprintRounds } : {}),
     deadlineSeconds,
   };
 }

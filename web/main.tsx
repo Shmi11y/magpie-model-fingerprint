@@ -18,6 +18,7 @@ import {
   Lightning,
   Moon,
   Monitor,
+  ShieldCheck,
   Stop,
   Sun,
   Trash,
@@ -43,6 +44,13 @@ import { EffortField, SamplingOptions, ConvertPlan } from './run-options';
 import { resolveAccount } from '../src/accounts';
 import { parseRequestHeaders } from '../src/request-headers';
 import { headerPresets, presetHeaderText } from '../src/header-presets';
+import { bankHasModel, type ExternalTarget } from '../src/external';
+import {
+  buildFingerprintConclusion,
+  buildSummaryText,
+  conclusionLabel,
+} from '../src/fingerprint-verdict';
+import { redactJobForExport } from '../src/export-redact';
 import { embedded, subscribeTheme } from './magpie';
 import { AppMenu } from './AppMenu';
 import { MethodPicker, methodLabel, ProbeReply } from './method';
@@ -263,6 +271,57 @@ function estimateRemainingSec(job: Job, now: number): number | undefined {
   return Math.min(3600, Math.max(2, remaining * perTarget));
 }
 
+function detectChallengeLang(prompt: string | undefined, t: Text): string | null {
+  if (!prompt) return null;
+  if (/[\uac00-\ud7af]/.test(prompt)) return localize(t, '韩文', '韓文', 'KO');
+  if (/[\u3040-\u30ff]/.test(prompt)) return localize(t, '日文', '日文', 'JA');
+  if (/[\u4e00-\u9fff]/.test(prompt)) return localize(t, '中文', '中文', 'ZH');
+  if (/[àâçéèêëîïôùûüÿœ]/i.test(prompt)) return localize(t, '法文', '法文', 'FR');
+  if (/[a-z]{3,}/i.test(prompt)) return localize(t, '英文', '英文', 'EN');
+  return null;
+}
+
+type ExternalPreset = {
+  baseUrl: string;
+  models: string;
+  api: 'auto' | 'chat_completions' | 'responses' | 'messages';
+};
+
+function readExternalPresets(): ExternalPreset[] {
+  try {
+    const raw = localStorage.getItem('fp-external-presets');
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (x): x is ExternalPreset =>
+          !!x &&
+          typeof x === 'object' &&
+          typeof (x as ExternalPreset).baseUrl === 'string' &&
+          typeof (x as ExternalPreset).models === 'string',
+      )
+      .slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
+function saveExternalPresets(list: ExternalPreset[]) {
+  try {
+    localStorage.setItem('fp-external-presets', JSON.stringify(list.slice(0, 8)));
+  } catch {}
+}
+
+function parseExternalModels(raw: string): string[] {
+  return [...new Set(raw.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean))];
+}
+
+function formatBankDate(builtAt: string | undefined): string {
+  if (!builtAt) return '';
+  const m = builtAt.match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : builtAt.slice(0, 10);
+}
+
 function App() {
   const [lang, setLang] = useState<Locale>(() => {
     try {
@@ -304,6 +363,12 @@ function App() {
   const historyRevision = useRef(-1);
   const updatesEpoch = useRef(0);
   const [scope, setScope] = useState<'all' | 'pairs'>('all');
+  const [sourceMode, setSourceMode] = useState<'magpie' | 'external'>('magpie');
+  const [extUrl, setExtUrl] = useState('');
+  const [extKey, setExtKey] = useState('');
+  const [extModel, setExtModel] = useState('');
+  const [extApi, setExtApi] = useState<'auto' | 'chat_completions' | 'responses' | 'messages'>('auto');
+  const [extPresets, setExtPresets] = useState<ExternalPreset[]>(() => readExternalPresets());
   const [converting, setConverting] = useState(false);
   const tr = (cn: string, tw: string, en: string) => localize(t, cn, tw, en);
   const [manualModel, setManualModel] = useState('');
@@ -623,6 +688,85 @@ function App() {
           count: overviewAccounts.length,
         }
       : undefined;
+  const extModelList = parseExternalModels(extModel);
+  const extValid =
+    /^https?:\/\/\S+$/i.test(extUrl.trim()) &&
+    extKey.trim().length > 0 &&
+    !/[\r\n\s]/.test(extKey.trim()) &&
+    extModelList.length > 0;
+  const startExternal = async (override?: { baseUrl: string; model: string; api?: RunSettings['api'] }) => {
+    const baseUrl = (override?.baseUrl ?? extUrl).trim();
+    const modelsToRun = override ? [override.model] : extModelList;
+    const apiMode = (override?.api ?? extApi) as ExternalPreset['api'];
+    const key = extKey.trim();
+    if (
+      quickBusy ||
+      !baseUrl ||
+      !key ||
+      !modelsToRun.length ||
+      !configValid ||
+      headerConfig.error
+    )
+      return;
+    if (!override) {
+      const next: ExternalPreset[] = [
+        { baseUrl, models: modelsToRun.join(', '), api: apiMode },
+        ...extPresets.filter((p) => p.baseUrl !== baseUrl),
+      ].slice(0, 8);
+      setExtPresets(next);
+      saveExternalPresets(next);
+    }
+    setStarting(true);
+    setError('');
+    stopQueue.current = false;
+    try {
+      for (let i = 0; i < modelsToRun.length && !stopQueue.current && pageMounted.current; i++) {
+        const modelId = modelsToRun[i];
+        if (modelsToRun.length > 1) {
+          setBatchProgress(`${i + 1}/${modelsToRun.length} · ${modelId}`);
+        }
+        updatesEpoch.current++;
+        const external: ExternalTarget = {
+          baseUrl,
+          apiKey: key,
+          model: modelId,
+          api: apiMode,
+        };
+        const cfg = {
+          ...settings,
+          api: apiMode,
+          effort: '',
+          targets: [{ model: `external/${modelId}` }],
+          external,
+          ...(Object.keys(headerConfig.headers).length ? { headers: headerConfig.headers } : {}),
+        };
+        let j = await api<Job>('api/jobs', {
+          method: 'POST',
+          body: JSON.stringify(cfg),
+        });
+        updatesEpoch.current++;
+        setJob(j);
+        setProgressJobId(j.id);
+        setHistory((h) => [j, ...h.filter((x) => x.id !== j.id)]);
+        setExpanded(j.results[0]?.id || null);
+        if (i === 0) setSection('progress');
+        while (i < modelsToRun.length - 1 && !terminal(j.state) && !stopQueue.current && pageMounted.current) {
+          await new Promise((r) => setTimeout(r, 900));
+          try {
+            j = await api<Job>(`api/jobs/${j.id}`);
+            setJob(j);
+            setHistory((h) => [j, ...h.filter((x) => x.id !== j.id)]);
+          } catch {}
+        }
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      updatesEpoch.current++;
+      setBatchProgress('');
+      setStarting(false);
+    }
+  };
   const start = async (plan?: typeof readyPlan) => {
     if (quickBusy || (!plan && (!targetCount || !configValid || headerConfig.error))) return;
     if (plan?.model) saveLastModel(plan.model);
@@ -747,20 +891,53 @@ function App() {
       setError(String(e));
     }
   };
-  const download = async (id: string) => {
+  const download = async (id: string, redact = false) => {
     try {
-      const r = await fetch(apiUrl(`api/jobs/${id}/export`), {
+      const r = await fetch(apiUrl(`api/jobs/${id}/export${redact ? '?redact=1' : ''}`), {
         headers: token() ? { Authorization: `Bearer ${token()}` } : {},
       });
       if (!r.ok) throw new Error('Export failed');
       const blob = await r.blob();
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `fingerprint-${id}.json`;
+      a.download = `fingerprint-${id}${redact ? '-redacted' : ''}.json`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     } catch (e) {
       setError(String(e));
+    }
+  };
+  const toggleProtect = async (id: string, next: boolean) => {
+    updatesEpoch.current++;
+    try {
+      await api(`api/jobs/${id}/protect`, {
+        method: 'POST',
+        body: JSON.stringify({ protected: next }),
+      });
+      setJob((c) => (c?.id === id ? { ...c, protected: next || undefined } : c));
+      setHistory((list) =>
+        list.map((item) => (item.id === id ? { ...item, protected: next || undefined } : item)),
+      );
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      updatesEpoch.current++;
+    }
+  };
+  const redrawSample = async (jobId: string, resultId: string, sampleIndex: number) => {
+    setError('');
+    updatesEpoch.current++;
+    try {
+      const updated = await api<Job>(
+        `api/jobs/${jobId}/results/${resultId}/samples/${sampleIndex}/redraw`,
+        { method: 'POST' },
+      );
+      setJob((c) => (c?.id === jobId ? updated : c));
+      setHistory((list) => list.map((item) => (item.id === jobId ? updated : item)));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      updatesEpoch.current++;
     }
   };
   const deleteJob = async (id: string) => {
@@ -894,6 +1071,7 @@ function App() {
   ]);
   const scopeThumb = useSlidingThumb<HTMLDivElement>('button[aria-pressed="true"]', [
     allAccounts,
+    sourceMode,
     lang,
     section,
   ]);
@@ -953,6 +1131,49 @@ function App() {
           ))}
         </nav>
         <div className="page-status">
+          {boot && !boot.demo && (
+            <button
+              type="button"
+              className={
+                'bank-pill ' +
+                (checkingBank
+                  ? 'checking'
+                  : boot.bankUpdate?.state === 'failed'
+                    ? 'bad'
+                    : boot.bank
+                      ? 'ok'
+                      : 'warn')
+              }
+              onClick={() => void checkBank(true)}
+              disabled={checkingBank}
+              title={
+                boot.bank?.builtAt
+                  ? `${localize(t, '点击检查参考库更新', '點擊檢查參考庫更新', 'Click to check reference bank updates')} · ${boot.bank.builtAt}`
+                  : localize(t, '点击下载参考库', '點擊下載參考庫', 'Click to download reference bank')
+              }
+            >
+              <i aria-hidden="true" />
+              {boot.bank ? (
+                <>
+                  {localize(t, '参考库', '參考庫', 'Bank')} {formatBankDate(boot.bank.builtAt)}
+                  {boot.bank.modelCount ? ` · ${boot.bank.modelCount}` : ''}
+                  {checkingBank
+                    ? ` · ${localize(t, '检查中…', '檢查中…', 'Checking…')}`
+                    : boot.bankUpdate?.state === 'updated'
+                      ? ` · ${localize(t, '已更新', '已更新', 'Updated')}`
+                      : boot.bankUpdate?.state === 'current'
+                        ? ` · ${localize(t, '最新', '最新', 'Latest')}`
+                        : boot.bankUpdate?.state === 'failed'
+                          ? ` · ${localize(t, '更新失败', '更新失敗', 'Failed')}`
+                          : ''}
+                </>
+              ) : checkingBank ? (
+                localize(t, '参考库下载中…', '參考庫下載中…', 'Downloading bank…')
+              ) : (
+                localize(t, '参考库未就绪', '參考庫未就緒', 'Bank missing')
+              )}
+            </button>
+          )}
           {section === 'accounts' && (monitorRunning || monitor?.nextRunAt != null) && (
             <button type="button" className="plan-link-inline" onClick={() => setSection('detect')}>
               {monitorStatusLabel}
@@ -1155,11 +1376,33 @@ function App() {
                     <JobView
                       key={current.id}
                       job={current}
+                      bankModels={boot?.bank?.models}
                       t={t}
                       expanded={expanded}
                       setExpanded={setExpanded}
                       onCancel={() => cancel(current.id)}
-                      onDownload={() => download(current.id)}
+                      onDownload={(redact) => download(current.id, redact)}
+                      onProtect={(next) => toggleProtect(current.id, next)}
+                      onRerun={
+                        !current.config.headerNames?.length
+                          ? current.external
+                            ? extKey.trim()
+                              ? () =>
+                                  void startExternal({
+                                    baseUrl: current.external!.baseUrl,
+                                    model: current.external!.model,
+                                    api: current.config.api,
+                                  })
+                              : undefined
+                            : () =>
+                                void quickTest(
+                                  current.config.targets,
+                                  current.config.method ?? 'fingerprint',
+                                  current.config,
+                                )
+                          : undefined
+                      }
+                      onRedraw={(rid, idx) => redrawSample(current.id, rid, idx)}
                       onVerdict={(id, status) => changeVerdict(current.id, id, status)}
                     />
                   </div>
@@ -1201,10 +1444,13 @@ function App() {
               onRestore={load}
               retentionDays={boot?.retentionDays ?? 0}
               onRetry={(j, targets) => quickTest(targets, j.config.method ?? 'fingerprint', j.config)}
+              bankModels={boot?.bank?.models}
               history={history}
               t={t}
               onCancel={cancel}
               onDownload={download}
+              onProtect={toggleProtect}
+              onRedraw={redrawSample}
               onDelete={deleteJob}
               onClear={clearHistory}
               clearingHistory={clearingHistory || starting || monitorRunning}
@@ -1399,22 +1645,41 @@ function App() {
                     )}
                     <button
                       type="button"
-                      aria-pressed={allAccounts}
+                      aria-pressed={sourceMode === 'magpie' && allAccounts}
                       disabled={!providerAccounts.length || provider === 'all'}
-                      onClick={() => setScope('all')}
+                      onClick={() => {
+                        setSourceMode('magpie');
+                        setScope('all');
+                      }}
                     >
                       {tr('全部账号', '全部帳號', 'All accounts')}
                     </button>
                     <button
                       type="button"
-                      aria-pressed={!allAccounts}
-                      onClick={() => setScope('pairs')}
+                      aria-pressed={sourceMode === 'magpie' && !allAccounts}
+                      onClick={() => {
+                        setSourceMode('magpie');
+                        setScope('pairs');
+                      }}
                     >
                       {tr('指定账号', '指定帳號', 'Selected accounts')}
                     </button>
+                    <button
+                      type="button"
+                      aria-pressed={sourceMode === 'external'}
+                      onClick={() => setSourceMode('external')}
+                    >
+                      {tr('外部接口', '外部介面', 'External API')}
+                    </button>
                   </div>
                   <p role="status">
-                    {allAccounts
+                    {sourceMode === 'external'
+                      ? tr(
+                          '直连任意 OpenAI / Anthropic 兼容接口，API Key 仅保留在内存中',
+                          '直連任意 OpenAI / Anthropic 相容介面，API Key 僅保留於記憶體中',
+                          'Direct OpenAI / Anthropic-compatible endpoint; API key stays in memory only',
+                        )
+                      : allAccounts
                       ? provider +
                         ' · ' +
                         providerAccounts.length +
@@ -1463,6 +1728,108 @@ function App() {
                 </div>
               </header>
               <div className="monitor-setup manual-setup">
+                {sourceMode === 'external' ? (
+                  <div className="external-panel">
+                    {extPresets.length > 0 && (
+                      <div className="ext-presets">
+                        <small>{localize(t, '最近使用', '最近使用', 'Recent')}:</small>
+                        {extPresets.map((p) => (
+                          <span key={p.baseUrl} className="ext-preset-chip">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExtUrl(p.baseUrl);
+                                setExtModel(p.models);
+                                setExtApi(p.api);
+                              }}
+                              title={`${p.baseUrl} · ${p.models}`}
+                            >
+                              {p.baseUrl.replace(/^https?:\/\//i, '').slice(0, 28)}
+                            </button>
+                            <button
+                              type="button"
+                              className="ext-preset-del"
+                              aria-label={localize(t, '移除记录', '移除紀錄', 'Remove preset')}
+                              onClick={() => {
+                                const next = extPresets.filter((x) => x.baseUrl !== p.baseUrl);
+                                setExtPresets(next);
+                                saveExternalPresets(next);
+                              }}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <label className="catalog-field">
+                      <span>Base URL</span>
+                      <input
+                        type="url"
+                        placeholder="https://api.example.com/v1"
+                        value={extUrl}
+                        spellCheck={false}
+                        autoComplete="off"
+                        onChange={(e) => setExtUrl(e.target.value)}
+                      />
+                    </label>
+                    <label className="catalog-field">
+                      <span>API Key</span>
+                      <input
+                        type="password"
+                        placeholder="sk-..."
+                        value={extKey}
+                        spellCheck={false}
+                        autoComplete="off"
+                        onChange={(e) => setExtKey(e.target.value)}
+                      />
+                    </label>
+                    <label className="catalog-field">
+                      <span>{localize(t, '模型 ID（支持逗号/空格多个）', '模型 ID（支援逗號/空白多個）', 'Model ID(s) (comma/space separated)')}</span>
+                      <input
+                        type="text"
+                        placeholder="gpt-5, claude-sonnet-4.6"
+                        value={extModel}
+                        spellCheck={false}
+                        autoComplete="off"
+                        onChange={(e) => setExtModel(e.target.value)}
+                      />
+                    </label>
+                    <div className="catalog-field">
+                      <span>{localize(t, '协议', '協定', 'Protocol')}</span>
+                      <AppMenu
+                        label={localize(t, '协议', '協定', 'Protocol')}
+                        value={extApi}
+                        options={[
+                          { value: 'auto', label: localize(t, '自动识别', '自動識別', 'Auto') },
+                          { value: 'chat_completions', label: '/v1/chat/completions' },
+                          { value: 'responses', label: '/v1/responses' },
+                          { value: 'messages', label: '/v1/messages' },
+                        ]}
+                        onChange={(v) =>
+                          setExtApi(v as 'auto' | 'chat_completions' | 'responses' | 'messages')
+                        }
+                      />
+                    </div>
+                    {extModelList.length > 0 && (() => {
+                      const inList = extModelList.filter((m) => bankHasModel(boot?.bank?.models, m) === true);
+                      const outList = extModelList.filter((m) => bankHasModel(boot?.bank?.models, m) === false);
+                      if (!inList.length && !outList.length) return null;
+                      return (
+                        <span className={'in-bank-badge ' + (outList.length ? 'no' : 'yes')}>
+                          {outList.length === 0
+                            ? localize(t, `参考库已收录 (${inList.length})`, `參考庫已收錄 (${inList.length})`, `In reference bank (${inList.length})`)
+                            : localize(
+                                t,
+                                `库内 ${inList.length} / 库外 ${outList.length}（仅供参考）`,
+                                `庫內 ${inList.length} / 庫外 ${outList.length}（僅供參考）`,
+                                `In bank ${inList.length} / Out ${outList.length}`,
+                              )}
+                        </span>
+                      );
+                    })()}
+                  </div>
+                ) : (
                 <div
                   className={
                     allAccounts
@@ -1594,6 +1961,20 @@ function App() {
                     </>
                   )}
                 </div>
+                )}
+                {sourceMode === 'magpie' && chosenModel && (() => {
+                  const hit = bankHasModel(boot?.bank?.models, chosenModel);
+                  if (hit === undefined) return null;
+                  return (
+                    <div className="model-bank-row">
+                      <span className={'in-bank-badge ' + (hit ? 'yes' : 'no')}>
+                        {hit
+                          ? localize(t, '参考库已收录', '參考庫已收錄', 'In reference bank')
+                          : localize(t, '库外模型（仅供参考）', '庫外模型（僅供參考）', 'Not in bank')}
+                      </span>
+                    </div>
+                  );
+                })()}
                 <MethodPicker
                   locale={t.locale}
                   method={config.method}
@@ -1847,13 +2228,13 @@ function App() {
                   <span aria-live="polite">
                     {localize(
                       t,
-                      `预计发送 ${estimate} 次请求`,
-                      `預計傳送 ${estimate} 次請求`,
-                      `${estimate} estimated requests`,
+                      `预计发送 ${sourceMode === 'external' ? requestRange(config, extValid ? extModelList.length : 0) : estimate} 次请求`,
+                      `預計傳送 ${sourceMode === 'external' ? requestRange(config, extValid ? extModelList.length : 0) : estimate} 次請求`,
+                      `${sourceMode === 'external' ? requestRange(config, extValid ? extModelList.length : 0) : estimate} estimated requests`,
                     )}
                   </span>
                   <div className="monitor-actions">
-                    {allAccounts && (
+                    {sourceMode === 'magpie' && allAccounts && (
                       <button
                         className="secondary-button"
                         type="button"
@@ -1865,16 +2246,27 @@ function App() {
                         {tr('转为定时计划', '轉為定時計畫', 'Schedule')}
                       </button>
                     )}
-                    <button
-                      className="primary-button"
-                      type="button"
-                      disabled={!targetCount || !configValid || !!headerConfig.error || quickBusy}
-                      onClick={() => void start()}
-                    >
-                      {allAccounts
-                        ? tr('一键检测全部账号', '一鍵檢測全部帳號', 'Test all accounts')
-                        : t.start}
-                    </button>
+                    {sourceMode === 'external' ? (
+                      <button
+                        className="primary-button"
+                        type="button"
+                        disabled={!extValid || !configValid || !!headerConfig.error || quickBusy}
+                        onClick={() => void startExternal()}
+                      >
+                        {t.start}
+                      </button>
+                    ) : (
+                      <button
+                        className="primary-button"
+                        type="button"
+                        disabled={!targetCount || !configValid || !!headerConfig.error || quickBusy}
+                        onClick={() => void start()}
+                      >
+                        {allAccounts
+                          ? tr('一键检测全部账号', '一鍵檢測全部帳號', 'Test all accounts')
+                          : t.start}
+                      </button>
+                    )}
                   </div>
                 </div>
                 {allAccounts && converting && chosenModel && (
@@ -1905,11 +2297,33 @@ function App() {
               <div id="current-results">
                 <JobView
                   job={job}
+                  bankModels={boot?.bank?.models}
                   t={t}
                   expanded={expanded}
                   setExpanded={setExpanded}
                   onCancel={() => cancel(job.id)}
-                  onDownload={() => download(job.id)}
+                  onDownload={(redact) => download(job.id, redact)}
+                  onProtect={(next) => toggleProtect(job.id, next)}
+                  onRerun={
+                    !job.config.headerNames?.length
+                      ? job.external
+                        ? extKey.trim()
+                          ? () =>
+                              void startExternal({
+                                baseUrl: job.external!.baseUrl,
+                                model: job.external!.model,
+                                api: job.config.api,
+                              })
+                          : undefined
+                        : () =>
+                            void quickTest(
+                              job.config.targets,
+                              job.config.method ?? 'fingerprint',
+                              job.config,
+                            )
+                      : undefined
+                  }
+                  onRedraw={(rid, idx) => redrawSample(job.id, rid, idx)}
                   onVerdict={(id, status) => changeVerdict(job.id, id, status)}
                 />
               </div>
@@ -1923,22 +2337,31 @@ function App() {
 
 function JobView({
   job,
+  bankModels,
   t,
   expanded,
   setExpanded,
   onCancel,
   onDownload,
+  onProtect,
+  onRerun,
+  onRedraw,
   onVerdict,
 }: {
   job: Job;
+  bankModels?: string[];
   t: Text;
   expanded: string | null;
   setExpanded: (x: string | null) => void;
   onCancel: () => void;
-  onDownload: () => void;
+  onDownload: (redact?: boolean) => void;
+  onProtect?: (next: boolean) => void;
+  onRerun?: () => void;
+  onRedraw?: (resultId: string, sampleIndex: number) => Promise<void>;
   onVerdict: (resultId: string, status: ManualVerdict | null) => Promise<void>;
 }) {
   const [showExport, setShowExport] = useState(false);
+  const [redactExport, setRedactExport] = useState(true);
   const [copied, setCopied] = useState(false);
   const [tickNow, setTickNow] = useState(() => Date.now());
   useEffect(() => {
@@ -1965,7 +2388,8 @@ function JobView({
   const finishedSamples = job.results
     .flatMap((r) => r.samples)
     .filter((s) => !['queued', 'waiting', 'streaming'].includes(s.state)).length;
-  const json = JSON.stringify({ schema: 'magpie-fingerprint/v1', ...job }, null, 2);
+  const exported = redactExport ? redactJobForExport(job) : job;
+  const json = JSON.stringify({ schema: 'magpie-fingerprint/v1', ...exported }, null, 2);
   const copy = async () => {
     try {
       if (!navigator.clipboard) throw new Error('Clipboard unavailable');
@@ -2004,10 +2428,37 @@ function JobView({
               {t.cancel}
             </button>
           ) : (
-            <button className="ghost-button" onClick={() => setShowExport(true)}>
-              <DownloadSimple size={16} />
-              {t.export}
-            </button>
+            <>
+              {onProtect && (
+                <button
+                  type="button"
+                  className={'ghost-button protect-btn ' + (job.protected ? 'on' : '')}
+                  aria-pressed={Boolean(job.protected)}
+                  onClick={() => onProtect(!job.protected)}
+                  title={localize(
+                    t,
+                    '受保护的记录不会在自动清理时被删除',
+                    '受保護的紀錄不會在自動清理時被刪除',
+                    'Protected runs are skipped by auto-cleanup',
+                  )}
+                >
+                  <ShieldCheck size={15} weight={job.protected ? 'fill' : 'regular'} />
+                  {job.protected
+                    ? localize(t, '已保护', '已保護', 'Protected')
+                    : localize(t, '保护', '保護', 'Protect')}
+                </button>
+              )}
+              {onRerun && (
+                <button type="button" className="ghost-button" onClick={onRerun}>
+                  <ArrowClockwise size={15} />
+                  {localize(t, '原条件复测', '原條件複測', 'Re-run')}
+                </button>
+              )}
+              <button className="ghost-button" onClick={() => setShowExport(true)}>
+                <DownloadSimple size={16} />
+                {t.export}
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -2090,6 +2541,11 @@ function JobView({
           {localize(t, '实际请求', '實際請求', 'Requests')} ·{' '}
           {job.results.reduce((a, r) => a + sent(r), 0)}
         </span>
+        {job.external && (
+          <span className="external-tag" title={job.external.baseUrl}>
+            {localize(t, '外部接口', '外部介面', 'External API')} · {job.external.baseUrl}
+          </span>
+        )}
         {job.preset && (
           <span>
             {job.preset.id === ACCOUNT_MONITOR_ID
@@ -2140,10 +2596,18 @@ function JobView({
         <ResultRow
           key={r.id}
           r={r}
+          job={job}
+          bankModels={bankModels}
           demo={job.demo}
+          challenges={job.challenges}
           t={t}
           expanded={expanded === r.id}
           toggle={() => setExpanded(expanded === r.id ? null : r.id)}
+          onRedraw={
+            terminal(job.state) && !job.external && onRedraw
+              ? (idx) => onRedraw(r.id, idx)
+              : undefined
+          }
           onVerdict={terminal(job.state) ? (status) => onVerdict(r.id, status) : undefined}
         />
       ))}
@@ -2167,6 +2631,22 @@ function JobView({
               ×
             </button>
           </div>
+          <label className="export-redact-opt">
+            <input
+              type="checkbox"
+              checked={redactExport}
+              onChange={(e) => {
+                setRedactExport(e.target.checked);
+                setCopied(false);
+              }}
+            />
+            {localize(
+              t,
+              '分享时脱敏（隐藏账号邮箱、名称、外部 URL 与会话 ID）',
+              '分享時脫敏（隱藏帳號信箱、名稱、外部 URL 與工作階段 ID）',
+              'Redact for sharing (hide emails, names, external URL & session IDs)',
+            )}
+          </label>
           <textarea ref={exportArea} aria-label="JSON" autoFocus readOnly value={json} />
           <div>
             <button className="text primary primary-button" onClick={copy}>
@@ -2176,7 +2656,7 @@ function JobView({
                 : localize(t, '复制 JSON', '複製 JSON', 'Copy JSON')}
             </button>
             {window.self === window.top && (
-              <button className="ghost-button" onClick={onDownload}>
+              <button className="ghost-button" onClick={() => onDownload(redactExport)}>
                 <DownloadSimple size={16} />
                 {localize(t, '下载文件', '下載檔案', 'Download file')}
               </button>
@@ -2207,23 +2687,36 @@ function targetAccountLabel(t: Text, account?: string, name?: string) {
 
 function ResultRow({
   r,
+  job,
+  bankModels,
   demo,
+  challenges,
   t,
   expanded,
   toggle,
+  onRedraw,
   onVerdict,
 }: {
   r: TargetResult;
+  job?: Job;
+  bankModels?: string[];
   demo?: boolean;
+  challenges?: Job['challenges'];
   t: Text;
   expanded: boolean;
   toggle: () => void;
+  onRedraw?: (sampleIndex: number) => Promise<void>;
   onVerdict?: (status: ManualVerdict | null) => Promise<void>;
 }) {
   const regionId = React.useId();
+  const [summaryCopied, setSummaryCopied] = useState(false);
+  const [redrawing, setRedrawing] = useState<number | null>(null);
   const analysis = r.analysis;
   const candidates = analysis?.results || [];
   const decision = analysis?.decision;
+  const conclusion = !r.probeMethod && !r.steps && !r.skip
+    ? buildFingerprintConclusion(r, bankModels)
+    : null;
   return (
     <div className={`result-card ${r.state}`}>
       <button
@@ -2290,6 +2783,79 @@ function ResultRow({
             </div>
           )}
           <Evidence r={r} locale={t.locale} />
+          {conclusion && (
+            <div className={'fp-conclusion ' + conclusion.kind}>
+              <div className="fp-conclusion-main">
+                <div className="fp-conclusion-title">
+                  <i aria-hidden="true" />
+                  <strong>{conclusionLabel(conclusion.kind, t.locale)}</strong>
+                  {r.escalatedFrom && (
+                    <span className="proto-pill">
+                      {localize(t, '已自升级 1→3 轮', '已自升級 1→3 輪', 'Escalated 1→3')}
+                    </span>
+                  )}
+                  {conclusion.margin != null && (
+                    <span className="margin-pill">
+                      {conclusion.marginUnit === 'pct'
+                        ? localize(
+                            t,
+                            `领先第 2 名 +${conclusion.margin.toFixed(1)}%`,
+                            `領先第 2 名 +${conclusion.margin.toFixed(1)}%`,
+                            `Margin +${conclusion.margin.toFixed(1)}%`,
+                          )
+                        : localize(
+                            t,
+                            `分差 +${conclusion.margin.toFixed(3)}`,
+                            `分差 +${conclusion.margin.toFixed(3)}`,
+                            `Gap +${conclusion.margin.toFixed(3)}`,
+                          )}
+                    </span>
+                  )}
+                  <span
+                    className={'proto-pill ' + (conclusion.protocol.hasWarning ? 'warn' : 'ok')}
+                    title={conclusion.protocol.checks
+                      .filter((c) => !c.passed)
+                      .map((c) => c.warning)
+                      .join('；')}
+                  >
+                    {localize(t, '协议审计', '協定稽核', 'Protocol')} {conclusion.protocol.score}/100
+                    {conclusion.cross === 'both-clean'
+                      ? ' · ' + localize(t, '双证据一致', '雙證據一致', 'Both clean')
+                      : conclusion.cross === 'match-protocol-warn'
+                        ? ' · ' + localize(t, '链路有疑点', '鏈路有疑點', 'Link warning')
+                        : ''}
+                  </span>
+                </div>
+                {conclusion.protocol.hasWarning && (
+                  <small className="fp-conclusion-warn">
+                    {conclusion.protocol.checks
+                      .filter((c) => !c.passed)
+                      .map((c) => c.warning)
+                      .join(' · ')}
+                  </small>
+                )}
+              </div>
+              {job && (
+                <button
+                  type="button"
+                  className="ghost-button copy-summary-btn"
+                  onClick={async () => {
+                    const text = buildSummaryText(job, r, conclusion, t.locale);
+                    try {
+                      await navigator.clipboard.writeText(text);
+                      setSummaryCopied(true);
+                      setTimeout(() => setSummaryCopied(false), 1800);
+                    } catch {}
+                  }}
+                >
+                  {summaryCopied ? <Check size={14} /> : <Clipboard size={14} />}
+                  {summaryCopied
+                    ? localize(t, '已复制', '已複製', 'Copied')
+                    : localize(t, '复制摘要', '複製摘要', 'Copy summary')}
+                </button>
+              )}
+            </div>
+          )}
           {r.steps || r.skip ? null : r.probeMethod ? (
             <ProbeReply result={r} locale={t.locale} />
           ) : (
@@ -2308,22 +2874,25 @@ function ResultRow({
                 </span>
               </div>
               {candidates.length ? (
-                candidates.slice(0, 5).map((c, i) => (
+                candidates.slice(0, 10).map((c, i) => (
                   <div className="candidate" key={i}>
                     <span>{i + 1}</span>
                     <div>
                       <div className="candidate-label">
-                        <strong>{c.display_name || c.model || 'Unknown'}</strong>
+                        <strong>
+                          {c.display_name || c.model || 'Unknown'}
+                          {c.family_name && <small className="candidate-family">{c.family_name}</small>}
+                        </strong>
                         <em>
                           {c.probability == null
                             ? c.score.toFixed(3)
-                            : `${(c.probability * 100).toFixed(1)}%`}
+                            : `${(c.probability * 100).toFixed(1)}% · ${c.score.toFixed(3)}`}
                         </em>
                       </div>
                       <div className="bar">
                         <i
                           style={{
-                            width: `${c.probability == null ? Math.max(6, 100 - i * 18) : Math.max(1, Math.min(100, c.probability * 100))}%`,
+                            width: `${c.probability == null ? Math.max(6, 100 - i * 9) : Math.max(1, Math.min(100, c.probability * 100))}%`,
                           }}
                         />
                       </div>
@@ -2362,29 +2931,87 @@ function ResultRow({
           {r.error && <p className="notice error">{r.error}</p>}
           {!r.probeMethod && !r.steps && !r.skip && (
             <div className="sample-grid">
-              {r.samples.map((sample, i) => (
-                <div className="sample-tile" key={i}>
-                  <header>
-                    <b>
-                      {localize(t, '采样', '取樣', 'Sample')} {i + 1}
-                    </b>
-                    <span className={`status ${sample.state}`}>{stateLabel(t, sample.state)}</span>
-                  </header>
-                  <strong>
-                    {sample.count}
-                    <small> / {sample.expected_count}</small>
-                  </strong>
-                  <SamplePlot sample={sample} locale={t.locale} />
-                  <code>
-                    {r.provenance[i]?.model ||
-                      localize(t, '路由待确认', '路由待確認', 'Route unverified')}
-                  </code>
-                  {r.provenance[i]?.mismatch && (
-                    <em>{localize(t, '实际路由已变化', '實際路由已變更', 'Route changed')}</em>
-                  )}
-                  {sample.error && <small>{sample.error}</small>}
-                </div>
-              ))}
+              {r.samples.map((sample, i) => {
+                const prov = r.provenance[i];
+                const langTag = detectChallengeLang(challenges?.[i]?.prompt, t);
+                const usage = prov?.usage;
+                const durMs =
+                  prov?.sentAt && prov?.finishedAt && prov.finishedAt >= prov.sentAt
+                    ? prov.finishedAt - prov.sentAt
+                    : undefined;
+                const tokPerSec =
+                  usage?.output && durMs && durMs >= 200
+                    ? (usage.output * 1000) / Math.max(1, durMs - (sample.first_byte_ms ?? 0))
+                    : undefined;
+                return (
+                  <div className="sample-tile" key={i}>
+                    <header>
+                      <b>
+                        #{i + 1}
+                      </b>
+                      <span className="sample-head-tags">
+                        {langTag && <span className="lang-chip">{langTag}</span>}
+                        <span className={`status ${sample.state}`}>{stateLabel(t, sample.state)}</span>
+                      </span>
+                    </header>
+                    <strong>
+                      {sample.count}
+                      <small> / {sample.expected_count}</small>
+                      {(sample.first_byte_ms != null || durMs != null) && (
+                        <small className="sample-timing">
+                          {sample.first_byte_ms != null ? ` · ${sample.first_byte_ms}ms` : ''}
+                          {durMs != null ? ` · ${(durMs / 1000).toFixed(1)}s` : ''}
+                        </small>
+                      )}
+                    </strong>
+                    <SamplePlot sample={sample} locale={t.locale} />
+                    {(usage?.input != null || usage?.output != null || tokPerSec != null || prov?.numbersPerSecond != null) && (
+                      <div className="sample-meta">
+                        {(usage?.input != null || usage?.output != null) && (
+                          <span>
+                            {usage?.input != null ? `↑ ${usage.input}` : ''}
+                            {usage?.input != null && usage?.output != null ? ' · ' : ''}
+                            {usage?.output != null ? `↓ ${usage.output} tok` : ''}
+                          </span>
+                        )}
+                        {tokPerSec != null && Number.isFinite(tokPerSec) ? (
+                          <span>{tokPerSec.toFixed(1)} tok/s</span>
+                        ) : prov?.numbersPerSecond != null ? (
+                          <span>{prov.numbersPerSecond.toFixed(1)} num/s</span>
+                        ) : null}
+                      </div>
+                    )}
+                    <code>
+                      resp: {sample.response_model || prov?.model ||
+                        localize(t, '路由待确认', '路由待確認', 'Route unverified')}
+                    </code>
+                    {prov?.mismatch && (
+                      <em>{localize(t, '实际路由已变化', '實際路由已變更', 'Route changed')}</em>
+                    )}
+                    {sample.error && <small>{sample.error}</small>}
+                    {onRedraw && (
+                      <button
+                        type="button"
+                        className="redraw-btn"
+                        disabled={redrawing !== null}
+                        onClick={async () => {
+                          setRedrawing(i);
+                          try {
+                            await onRedraw(i);
+                          } finally {
+                            setRedrawing(null);
+                          }
+                        }}
+                      >
+                        <ArrowClockwise size={12} className={redrawing === i ? 'spin' : ''} />
+                        {redrawing === i
+                          ? localize(t, '重抽中…', '重抽中…', 'Redrawing…')
+                          : localize(t, '重抽此样本', '重抽此樣本', 'Redraw')}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
           <details>
@@ -2400,19 +3027,25 @@ function History({
   onRestore,
   retentionDays,
   onRetry,
+  bankModels,
   history,
   t,
   onCancel,
   onDownload,
+  onProtect,
+  onRedraw,
   onDelete,
   onClear,
   clearingHistory,
   onVerdict,
 }: {
   history: Job[];
+  bankModels?: string[];
   t: Text;
   onCancel: (id: string) => void;
-  onDownload: (id: string) => void;
+  onDownload: (id: string, redact?: boolean) => void;
+  onProtect?: (id: string, next: boolean) => void;
+  onRedraw?: (jobId: string, resultId: string, sampleIndex: number) => Promise<void>;
   onDelete: (id: string) => void;
   onClear: () => void;
   onRestore: () => Promise<void>;
@@ -2813,11 +3446,19 @@ function History({
                   )}
                   <JobView
                     job={j}
+                    bankModels={bankModels}
                     t={t}
                     expanded={expanded}
                     setExpanded={setExpanded}
                     onCancel={() => onCancel(j.id)}
-                    onDownload={() => onDownload(j.id)}
+                    onDownload={(redact) => onDownload(j.id, redact)}
+                    onProtect={onProtect ? (next) => onProtect(j.id, next) : undefined}
+                    onRerun={
+                      !j.external && !j.config.headerNames?.length
+                        ? () => onRetry(j, j.config.targets)
+                        : undefined
+                    }
+                    onRedraw={onRedraw ? (rid, idx) => onRedraw(j.id, rid, idx) : undefined}
                     onVerdict={(id, status) => onVerdict(j.id, id, status)}
                   />
                 </div>
