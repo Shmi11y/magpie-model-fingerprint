@@ -131,6 +131,7 @@ function stepResult(r: TargetResult, s: Step): TargetResult {
     ...r,
     steps: undefined,
     probeMethod: s.method === 'fingerprint' ? undefined : s.method,
+    visionCode: s.visionCode ?? r.visionCode,
     grade: s.grade,
     verdict: s.verdict,
     state: s.state,
@@ -139,15 +140,30 @@ function stepResult(r: TargetResult, s: Step): TargetResult {
     provenance: r.provenance.slice(s.start, s.start + s.count),
   };
 }
+function shortClock(ms: number, locale: Locale) {
+  return new Date(ms).toLocaleTimeString(locale, {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+}
 export function Evidence({ r, locale }: { r: TargetResult; locale: Locale }) {
   const t = lang(locale);
+  const quotaDetail =
+    r.skip === 'quota' && r.quota
+      ? `（${t('快照', 'Snapshot', '快照')} ${shortClock(r.quota.readAt, locale)} · ${t('预计', 'Est. reset', '預計')} ${shortClock(r.quota.validUntil, locale)} ${t('后恢复', '', '後恢復')}）`
+      : '';
   return (
     <div className="run-evidence">
       <Cost r={r} locale={locale} />
       {r.skip && (
         <p className="run-skip">
-          {t('已跳过', 'Skipped', '已略過')} · {skipText(r.skip, locale)}{' '}
-          {r.retryAt && new Date(r.retryAt).toLocaleString(locale)}
+          {t('已跳过', 'Skipped', '已略過')} · {skipText(r.skip, locale)}
+          {quotaDetail}
+          {r.retryAt
+            ? ` · ${t('预计', 'Retry after', '預計')} ${shortClock(r.retryAt, locale)}`
+            : ''}
         </p>
       )}
       {r.recheck && <small>{t('复核历史异常', 'Following up prior issue', '複核過往異常')}</small>}

@@ -20,6 +20,7 @@ import { accountTimelineBars } from '../src/health';
 import { Store } from '../src/store';
 import { defaultSettings } from '../src/run-settings';
 import { methodLabel, ProbeReply } from '../web/method';
+import { Evidence } from '../web/comparison';
 import { ConvertPlan } from '../web/run-options';
 import type { Job, TargetResult } from '../src/types';
 
@@ -464,4 +465,28 @@ test('ConvertPlan renders without native <form> element for Magpie sandbox safet
     />,
   );
   expect(html).not.toContain('<form');
+});
+
+test('Evidence renders quota snapshot time and estimated reset time for quota-skipped targets', () => {
+  const skippedRes: TargetResult = {
+    id: 'r-skip',
+    target: { model: 'codex/gpt-6.3-astra', account: 'u@example.com' },
+    api: 'responses',
+    state: 'completed',
+    skip: 'quota',
+    quota: {
+      state: 'empty',
+      readAt: Date.parse('2026-12-22T15:08:41Z'),
+      validUntil: Date.parse('2026-12-22T15:32:26Z'),
+    },
+    samples: [],
+    provenance: [],
+    analysis: null,
+    error: null,
+  };
+  const html = renderToStaticMarkup(<Evidence r={skippedRes} locale="zh-Hans" />);
+  expect(html).toContain('已跳过');
+  expect(html).toContain('无额度');
+  expect(html).toContain('快照');
+  expect(html).toContain('后恢复');
 });

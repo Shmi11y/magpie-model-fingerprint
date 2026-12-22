@@ -2818,7 +2818,7 @@ function ResultRow({
         onClick={toggle}
       >
         <span className="result-icon">
-          {r.state === 'completed' ? (
+          {r.state === 'completed' || r.skip ? (
             <CheckCircle size={20} />
           ) : r.state === 'failed' ? (
             <WarningCircle size={20} />
@@ -2830,7 +2830,7 @@ function ResultRow({
           <strong>{r.target.model}</strong>
           <small>
             {targetAccountLabel(t, r.target.account, r.target.accountName)} · {r.api} ·{' '}
-            {stateLabel(t, r.state)}
+            {r.skip ? localize(t, '已跳过', '已略過', 'Skipped') : stateLabel(t, r.state)}
           </small>
         </span>
         <span className="result-label">

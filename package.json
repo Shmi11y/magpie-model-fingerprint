@@ -1,6 +1,6 @@
 {
   "name": "magpie-model-fingerprint",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "description": "Magpie 模型指纹 (Model Fingerprint) · 账号降智/限流检测、外部接口直测、工具调用与视觉防丢图防阉割探针、路由组拆解、在线参考库、四态结论与假流式协议审计、60 格健康彩条、液态玻璃主题、Codex 备注/排序/隔离与 Webhook 推送",
   "type": "module",
   "license": "MIT",

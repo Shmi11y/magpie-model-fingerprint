@@ -141,6 +141,9 @@ export async function executeStrategy(
           parent.samples = [];
           parent.provenance = [];
         }
+        if (parent.state === 'queued' || parent.state === 'running') {
+          parent.state = 'completed';
+        }
         continue;
       }
       accepted.push(pair);
