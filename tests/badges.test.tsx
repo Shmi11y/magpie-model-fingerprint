@@ -3,13 +3,20 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { nextAlias, sortCodexPool, syncAliases, syncCodexOrder } from '../src/aliases';
+import {
+  nextAlias,
+  planCodexPool,
+  sortCodexPool,
+  syncAliases,
+  syncCodexOrder,
+} from '../src/aliases';
 import { Badges, markFor, stripLegacyLabel } from '../src/badges';
 import { RequestBudget } from '../src/budget';
 import { createJob, runJob } from '../src/detector';
 import { combined, executeStrategy } from '../src/strategy';
-import type { Account } from '../src/types';
+import type { Account, AccountVerdict } from '../src/types';
 import { addAccountVerdicts } from '../src/verdict';
+import { VerdictEvidence } from '../web/account-verdict';
 import { StatusBadge } from '../web/badge';
 
 const id = 'demo@example.invalid · Team';
@@ -76,7 +83,7 @@ async function check(replies: string[], strict = false, targetAccount = id) {
   return job;
 }
 
-test('one disagreement beats the aggregate and survives a smart check', async () => {
+test('one disagreement beats an uncalibrated aggregate and survives a smart check', async () => {
   const j = await check(['wanted', 'other', 'wanted']);
   const r = j.results[0];
   expect(r.verdict?.automatic).toBe('degraded');
@@ -529,4 +536,123 @@ test('syncCodexOrder places non-degraded accounts first, degraded middle, limite
   // Timed pause (offUntil) or comma in user ID skips safely.
   expect(sortCodexPool([...entries, { user: 'paused@x.com', on: false, offUntil: '2026-12-20' }], accs)).toBeUndefined();
   expect(sortCodexPool([{ user: 'bad,id', on: true }, { user: 'ok@x.com', on: true }], accs)).toBeUndefined();
+});
+
+test('combo with pending fingerprint never clears degraded badge or lifts quarantine via passing probe', async () => {
+  const job = createJob(
+    {
+      method: 'combo',
+      selectedTests: ['carwash', 'fingerprint'],
+      targets: [{ model: model.id, account: id }],
+      api: 'auto',
+      effort: 'default',
+      serviceTier: 'default',
+      strict: false,
+      targetParallel: 1,
+      sampleParallel: 1,
+      deadlineSeconds: 30,
+    },
+    [model],
+    'test',
+    accounts,
+  );
+  job.state = 'completed';
+  const r = job.results[0];
+  r.state = 'completed';
+  r.strategy = 'combo';
+  r.provenance = [{ session: 's1', requestedModel: model.id, sentAt: Date.now() }];
+  r.steps = [
+    {
+      method: 'carwash',
+      start: 0,
+      count: 1,
+      state: 'completed',
+      grade: { answer: 'pass', score: 100, checks: [], format: true },
+      verdict: { automatic: 'pending', reason: 'probe', probe: 'passed' },
+    },
+    {
+      method: 'fingerprint',
+      start: 1,
+      count: 3,
+      state: 'completed',
+      verdict: {
+        automatic: 'pending',
+        reason: 'uncertain',
+        sampleLeaders: ['wanted', 'other', 'wanted'],
+        expected: { model: 'wanted', probability: 0.6 },
+        best: { model: 'wanted', probability: 0.6 },
+      },
+    },
+  ];
+  r.verdict = combined(r, false);
+  expect(r.verdict.automatic).toBe('pending');
+  expect(markFor(r)).toBeUndefined();
+
+  let alias = '🟠降智 · 主力';
+  const accs: Account[] = [{ id, name: alias, provider: 'codex', badge: 'degraded' }];
+  await syncAliases(job, accs, [], async (_k, v) => {
+    if (v !== undefined) alias = v;
+    return alias;
+  });
+  expect(alias).toBe('🟠降智 · 主力');
+
+  const poolPlan = planCodexPool(
+    [
+      { user: 'healthy@example.invalid', on: true },
+      { user: id, on: false, alias, offUntil: '2026-12-30T00:00:00Z' },
+    ],
+    [{ id: 'healthy@example.invalid', name: 'healthy', provider: 'codex', badge: 'normal' }, ...accs],
+    { quarantine: 'abnormal', quarantineHours: 6 },
+  );
+  expect(poolPlan).toBeUndefined();
+});
+
+test('VerdictEvidence renders accurate explanations for legacy, calibrated, and single-sample verdicts', () => {
+  const legacySelfDegraded: AccountVerdict = {
+    automatic: 'degraded',
+    reason: 'different',
+    sampleLeaders: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.3-astra'],
+    expected: { model: 'gpt-6.3-astra', probability: 0.8801 },
+    best: { model: 'gpt-6.3-astra', probability: 0.8801 },
+  };
+  const legacyHtml = renderToStaticMarkup(
+    <VerdictEvidence verdict={legacySelfDegraded} locale="zh-Hans" />,
+  );
+  expect(legacyHtml).toContain('至少一条指纹与目标型号不符。');
+  expect(legacyHtml).not.toContain('目标型号概率很低');
+
+  const calibratedDifferent: AccountVerdict = {
+    automatic: 'degraded',
+    reason: 'different',
+    sampleLeaders: ['gpt-5.6-luna', 'gpt-5.6-luna', 'gpt-5.6-luna'],
+    expected: { model: 'gpt-6.3-astra', probability: 0.001 },
+    best: { model: 'gpt-5.6-luna', probability: 0.999 },
+  };
+  expect(
+    renderToStaticMarkup(<VerdictEvidence verdict={calibratedDifferent} locale="zh-Hans" />),
+  ).toContain('目标型号概率很低，且另一个候选明显领先。');
+
+  const calibratedNoisyMatch: AccountVerdict = {
+    automatic: 'normal',
+    reason: 'match',
+    sampleLeaders: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.3-astra'],
+    expected: { model: 'gpt-6.3-astra', probability: 0.8801 },
+    best: { model: 'gpt-6.3-astra', probability: 0.8801 },
+  };
+  const matchHtml = renderToStaticMarkup(
+    <VerdictEvidence verdict={calibratedNoisyMatch} locale="zh-Hans" />,
+  );
+  expect(matchHtml).toContain('目标型号排名第一，且达到匹配阈值。');
+  expect(matchHtml).not.toContain('三条指纹均匹配。');
+
+  const singleUncalibratedMatch: AccountVerdict = {
+    automatic: 'normal',
+    reason: 'match',
+    sampleLeaders: ['gpt-6.3-astra'],
+  };
+  const singleHtml = renderToStaticMarkup(
+    <VerdictEvidence verdict={singleUncalibratedMatch} locale="zh-Hans" />,
+  );
+  expect(singleHtml).toContain('单条指纹匹配目标型号。');
+  expect(singleHtml).not.toContain('三条指纹均匹配。');
 });

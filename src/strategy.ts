@@ -28,7 +28,12 @@ export function combined(r: TargetResult, smart: boolean): AccountVerdict {
   if (!steps.length && r.skip) return { automatic: 'pending', reason: 'skipped' };
   const failure = steps.find((s) => s.verdict?.automatic === 'failed')?.verdict;
   if (failure) return failure;
-  if (fp?.sampleLeaders && (fp.automatic === 'degraded' || fp.automatic === 'normal')) return {...fp};
+  if (
+    fp?.sampleLeaders &&
+    (fp.automatic === 'degraded' ||
+      (fp.automatic === 'normal' && !missed && (r.recheck || quick !== 'missed')))
+  )
+    return { ...fp };
   if (r.skip) return { automatic: 'pending', reason: 'combined', ...evidence };
   if (!smart && steps.length === 1 && steps[0].verdict) return steps[0].verdict;
   // Two distinct wrong answers are required. A style-only miss is weak evidence.

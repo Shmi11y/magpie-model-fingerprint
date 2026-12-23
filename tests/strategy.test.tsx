@@ -159,6 +159,46 @@ test('capability requires independent failures. Errors, conflicts, weak style an
     combined(r([wrong, other, { ...fp, verdict: { automatic: 'normal', reason: 'match' } }]), true)
       .automatic,
   ).toBe('pending');
+  expect(
+    combined(
+      r([
+        wrong,
+        other,
+        {
+          ...fp,
+          verdict: {
+            automatic: 'normal',
+            reason: 'match',
+            sampleLeaders: ['demo', 'sibling', 'demo'],
+            expected: { model: 'demo', probability: 0.88 },
+            best: { model: 'demo', probability: 0.88 },
+          },
+        },
+      ]),
+      true,
+    ).automatic,
+  ).toBe('pending');
+  expect(
+    combined(
+      {
+        ...r([
+          weak,
+          {
+            ...fp,
+            verdict: {
+              automatic: 'normal',
+              reason: 'match',
+              sampleLeaders: ['demo', 'sibling', 'demo'],
+              expected: { model: 'demo', probability: 0.88 },
+              best: { model: 'demo', probability: 0.88 },
+            },
+          },
+        ]),
+        recheck: true,
+      },
+      true,
+    ).automatic,
+  ).toBe('normal');
   const jobs = [0, 1].map((i) => {
     const j = demoHistory();
     j.createdAt = new Date(Date.now() - i * 60000).toISOString();

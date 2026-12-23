@@ -38,7 +38,11 @@ import type {
   Target,
   VerdictStatus,
 } from '../src/types';
-import { MANUAL_VERDICTS } from '../src/verdict';
+import {
+  DEVIATION_MAX_EXPECTED,
+  DEVIATION_MIN_ALTERNATIVE,
+  MANUAL_VERDICTS,
+} from '../src/verdict';
 import { AppMenu } from './AppMenu';
 import { useSlidingThumb } from './motion';
 import { ProviderPicker, resolveProvider } from './provider-picker';
@@ -66,20 +70,39 @@ function statusLabel(locale: Locale, status: VerdictStatus, failure?: FailureKin
 }
 
 function reasonLabel(locale: Locale, verdict: AccountVerdict) {
-  if (verdict.sampleLeaders && verdict.reason === 'different')
+  const leaf = (id: string) => id.trim().toLowerCase().split('/').at(-1);
+  const calibratedDifferent =
+    Boolean(verdict.expected && verdict.best) &&
+    leaf(verdict.best!.model) !== leaf(verdict.expected!.model) &&
+    verdict.expected!.probability <= DEVIATION_MAX_EXPECTED &&
+    verdict.best!.probability >= DEVIATION_MIN_ALTERNATIVE;
+  if (verdict.sampleLeaders && !calibratedDifferent && verdict.reason === 'different')
     return translate(
       locale,
       '至少一条指纹与目标型号不符。',
       '至少一條指紋與目標型號不符。',
       'At least one fingerprint differs from the target.',
     );
-  if (verdict.sampleLeaders && verdict.reason === 'match')
-    return translate(
-      locale,
-      '三条指纹均匹配。',
-      '三條指紋均符合。',
-      'All three fingerprints matched.',
-    );
+  if (verdict.sampleLeaders && verdict.reason === 'match') {
+    if (
+      verdict.sampleLeaders.length === 3 &&
+      (!verdict.expected ||
+        verdict.sampleLeaders.every((x) => x && leaf(x) === leaf(verdict.expected!.model)))
+    )
+      return translate(
+        locale,
+        '三条指纹均匹配。',
+        '三條指紋均符合。',
+        'All three fingerprints matched.',
+      );
+    if (verdict.sampleLeaders.length === 1 && !verdict.expected)
+      return translate(
+        locale,
+        '单条指纹匹配目标型号。',
+        '單條指紋符合目標型號。',
+        'Single fingerprint matched the target.',
+      );
+  }
   if (verdict.reason === 'probe' && verdict.automatic === 'degraded')
     return translate(
       locale,

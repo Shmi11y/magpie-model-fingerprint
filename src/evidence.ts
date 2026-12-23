@@ -3,6 +3,7 @@ import { failureKinds } from './types';
 
 export type Point = { job: Job; result: TargetResult; verdict: AccountVerdict };
 const day = 86400000;
+const modelId = (id: string) => id.trim().toLowerCase().split('/').at(-1);
 export const MIN_BASELINE = 5;
 export const DROP = 0.3;
 export const needsReview = (status: string) =>
@@ -140,7 +141,9 @@ export function summarize(points: Point[]) {
     if (
       streak >= 2 &&
       v.best?.model &&
-      previous.best?.model === v.best.model &&
+      modelId(v.best.model) !== modelId(now.result.target.model) &&
+      previous?.best?.model &&
+      modelId(previous.best.model) === modelId(v.best.model) &&
       (!now.result.steps ||
         recent
           .slice(0, 2)
@@ -214,17 +217,23 @@ export function comparisons(jobs: Job[]) {
     if (group.size < 2) continue;
     const points = [...group.values()];
     const others = points.filter((p) => p.verdict.automatic === 'degraded');
-    const counts = new Map<string, number>();
+    const counts = new Map<string, { label: string; count: number }>();
     for (const p of others) {
       const name = p.verdict.best?.model;
-      if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+      const norm = name ? modelId(name) : undefined;
+      if (!name || !norm || norm === modelId(p.result.target.model)) continue;
+      const entry = counts.get(norm);
+      if (entry) entry.count++;
+      else counts.set(norm, { label: name, count: 1 });
     }
-    const [common, count = 0] = [...counts].sort((a, b) => b[1] - a[1])[0] ?? [];
+    const top = [...counts.values()].sort((a, b) => b.count - a.count)[0];
+    const common = top && top.count >= 2 ? top.label : undefined;
+    const count = top?.count ?? 0;
     const summary = {
       model: points[0].result.target.model,
       total: group.size,
       deviations: others.length,
-      common: count >= 2 ? common : undefined,
+      common,
       count,
       broad: others.length >= 3 && others.length * 3 >= group.size * 2,
     };

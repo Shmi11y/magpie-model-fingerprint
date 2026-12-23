@@ -30,21 +30,27 @@ export function assessAccount(result: TargetResult): AccountVerdict | undefined 
     if (leaders.length !== expectedSamples || leaders.some((x) => !x))
       return { automatic: 'failed', reason: 'run-failed', failure: failureForResult(result) };
     if (!result.referenceFound) return { automatic: 'pending', reason: 'missing-reference' };
-    const different = leaders.some((x) => x && modelId(x) !== modelId(result.target.model));
-    const best = result.analysis?.results[0];
-    const expected = result.analysis?.results.find(
-      (x) => modelId(x.model) === modelId(result.target.model),
-    );
-    return {
-      automatic: different ? 'degraded' : 'normal',
-      reason: different ? 'different' : 'match',
-      ...(best && expected && probability(best.probability) && probability(expected.probability)
-        ? {
-            best: { model: best.model, probability: best.probability },
-            expected: { model: expected.model, probability: expected.probability },
-          }
-        : {}),
-    };
+    const hasCalibratedAggregate =
+      result.analysis?.decision === 'scored' &&
+      result.analysis.used_outputs === expectedSamples &&
+      result.analysis.probability_status === 'reference_calibrated';
+    if (!hasCalibratedAggregate) {
+      const different = leaders.some((x) => x && modelId(x) !== modelId(result.target.model));
+      const best = result.analysis?.results[0];
+      const expected = result.analysis?.results.find(
+        (x) => modelId(x.model) === modelId(result.target.model),
+      );
+      return {
+        automatic: different ? 'degraded' : 'normal',
+        reason: different ? 'different' : 'match',
+        ...(best && expected && probability(best.probability) && probability(expected.probability)
+          ? {
+              best: { model: best.model, probability: best.probability },
+              expected: { model: expected.model, probability: expected.probability },
+            }
+          : {}),
+      };
+    }
   }
   if (result.state === 'failed') {
     const failure = failureForResult(result);
