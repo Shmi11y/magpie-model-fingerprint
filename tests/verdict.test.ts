@@ -41,6 +41,50 @@ test('verdicts use calibrated evidence for the pinned account and exact referenc
   });
 });
 
+test('calibrated 3-sample aggregate takes precedence over single-sample leader noise while keeping truncation failures', () => {
+  const [normal, different] = demoHistory().results;
+  const targetModel = normal.target.model.split('/').at(-1)!;
+
+  expect(
+    assessAccount({
+      ...normal,
+      referenceFound: true,
+      sampleLeaders: [targetModel, 'sibling-variant', targetModel],
+    }),
+  ).toMatchObject({ automatic: 'normal', reason: 'match' });
+
+  expect(
+    assessAccount({
+      ...normal,
+      referenceFound: true,
+      sampleLeaders: [targetModel, null, targetModel],
+    }),
+  ).toMatchObject({ automatic: 'failed', reason: 'run-failed' });
+
+  expect(
+    assessAccount({
+      ...different,
+      referenceFound: true,
+      sampleLeaders: ['claude-haiku-4.5', 'claude-haiku-4.5', 'claude-haiku-4.5'],
+    }),
+  ).toMatchObject({ automatic: 'degraded', reason: 'different' });
+
+  const uncertain = structuredClone(different);
+  uncertain.referenceFound = true;
+  uncertain.sampleLeaders = ['claude-haiku-4.5', 'claude-haiku-4.5', targetModel];
+  uncertain.analysis!.results[0].probability = 0.62;
+  uncertain.analysis!.results.find((c) => c.model === targetModel)!.probability = 0.35;
+  expect(assessAccount(uncertain)).toMatchObject({ automatic: 'pending', reason: 'uncertain' });
+
+  const uncalibrated = structuredClone(normal);
+  uncalibrated.referenceFound = true;
+  uncalibrated.samples = [uncalibrated.samples[0]];
+  uncalibrated.sampleLeaders = ['other-model'];
+  uncalibrated.analysis!.used_outputs = 1;
+  uncalibrated.analysis!.probability_status = 'unavailable';
+  expect(assessAccount(uncalibrated)).toMatchObject({ automatic: 'degraded', reason: 'different' });
+});
+
 test('manual verdict survives restart and export while automatic evidence is preserved', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'fingerprint-verdict-'));
   const uiDir = join(dir, 'ui');

@@ -125,9 +125,9 @@ The account status and sampling views draw on [Magpie Fingerprint Lab](https://g
 
 The plugin syncs colored-dot labels to identifiable local Codex account aliases right next to the email and displays status badges in the **Overview** view. Custom remarks are preserved after the label and restored automatically upon recovery.
 
-- **🟠降智 (Degraded)**: Flags any individual top candidate differing from the referenced target, Ciallo replies without kaomoji, or suspected degradation in a smart check.
+- **🟠降智 (Degraded)**: Flags calibrated fingerprint runs where the target probability drops below threshold while an alternative dominates (or any differing sample leader when uncalibrated), Ciallo replies without kaomoji, or suspected degradation in a smart check.
 - **🔴限流降智 (Limited)**: Takes precedence for failed requests, Ciallo no-reply rate limits, or fewer than three valid fingerprint samples, except confirmed quota exhaustion. Single quick checks do not require three samples.
-- **Normal / Recovery & Auto-Sorting**: Accounts flagged as degraded or limited run three fingerprint samples directly during smart rechecks. Three matching samples update the badge to **Normal** and clear the abnormal alias prefix while keeping custom remarks intact. Manual verdict overrides and inline custom note edits stay synced with Codex aliases and Magpie pool ordering (healthy first, degraded middle, limited last), with optional `--for <N>h` auto-quarantine in **Automatic tests**.
+- **Normal / Recovery & Auto-Sorting**: Accounts flagged as degraded or limited run three fingerprint samples directly during smart rechecks. A passing calibrated aggregate (or three matching samples when uncalibrated) updates the badge to **Normal** and clears the abnormal alias prefix while keeping custom remarks intact. Manual verdict overrides and inline custom note edits stay synced with Codex aliases and Magpie pool ordering (healthy first, degraded middle, limited last), with optional `--for <N>h` auto-quarantine in **Automatic tests**.
 
 These screening badges do not prove throttling or degradation. History retains individual candidates, aggregate ranking and error details.
 

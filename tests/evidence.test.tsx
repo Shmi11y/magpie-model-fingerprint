@@ -55,6 +55,17 @@ test('comparable rounds strengthen only the same alternative; switching, failure
   expect(summarize(series([d, e, fail, f])).status).toBe('recovering');
   b.results[0].verdict!.best!.model = 'other';
   expect(summarize(series([a, b])).status).toBe('volatile');
+  const targetModel = a.results[0].target.model.split('/').at(-1)!;
+  const selfA = sample(5, 'degraded');
+  const selfB = sample(4, 'degraded');
+  selfA.results[0].verdict!.best!.model = targetModel;
+  selfB.results[0].verdict!.best!.model = targetModel;
+  expect(summarize(series([selfA, selfB])).status).toBe('volatile');
+  const normA = sample(5, 'degraded');
+  const normB = sample(4, 'degraded');
+  normA.results[0].verdict!.best!.model = 'provider/OTHER';
+  normB.results[0].verdict!.best!.model = 'other';
+  expect(summarize(series([normA, normB])).status).toBe('high');
   b.results[0].verdict!.override = { status: 'normal', updatedAt: b.createdAt };
   expect(summarize(series([a, b])).status).toBe('normal');
 });
@@ -114,6 +125,19 @@ test('same round comparisons merge schedule batches and skip failed, overridden 
   expect(check()).toMatchObject({ total: 2, deviations: 1 });
   jobs[4].config.effort = 'high';
   expect(check()).toBeUndefined();
+
+  const selfJobs = [0, 1, 2].map((i) => {
+    const j = sample(i, 'degraded');
+    j.roundId = 'legacy-self';
+    j.results[0].target.account = 'self-' + i;
+    j.results[0].verdict!.best!.model = j.results[0].target.model.split('/').at(-1)!;
+    return j;
+  });
+  expect(comparisons(selfJobs).get(selfJobs[0].results[0])).toMatchObject({
+    broad: true,
+    common: undefined,
+    count: 0,
+  });
 });
 
 test('a broad shift yields a single explanation instead of a list of account alerts', () => {

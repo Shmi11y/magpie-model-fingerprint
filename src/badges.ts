@@ -39,6 +39,7 @@ export function markFor(r: TargetResult): Badge | undefined {
       )
     )
       return 'degraded';
+    if (r.steps.some((s) => s.method === 'fingerprint' && s.verdict?.automatic !== 'normal')) return;
     if (
       r.steps.some(
         (s) =>
