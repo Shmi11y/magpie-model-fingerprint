@@ -13,6 +13,8 @@ const modelId = (id: string) => id.trim().toLowerCase().split('/').at(-1);
 const probability = (value: number | null | undefined): value is number =>
   typeof value === 'number' && value >= 0 && value <= 1;
 
+const isQuickProbe = (m?: TargetResult['probeMethod']) => m === 'ciallo' || m === 'dingdong';
+
 export function assessAccount(result: TargetResult): AccountVerdict | undefined {
   if (
     (!result.target.account && !result.probeMethod && !result.steps) ||
@@ -51,7 +53,7 @@ export function assessAccount(result: TargetResult): AccountVerdict | undefined 
     return {
       automatic: 'failed',
       reason: 'run-failed',
-      failure: result.probeMethod === 'ciallo' && failure !== 'quota' ? 'rate' : failure,
+      failure: isQuickProbe(result.probeMethod) && failure !== 'quota' ? 'rate' : failure,
     };
   }
   if (result.probeMethod) {
@@ -61,7 +63,7 @@ export function assessAccount(result: TargetResult): AccountVerdict | undefined 
       return {
         automatic: 'failed',
         reason: 'run-failed',
-        ...(result.probeMethod === 'ciallo'
+        ...(isQuickProbe(result.probeMethod)
           ? { failure: failure === 'quota' ? 'quota' : 'rate' }
           : {}),
       };
@@ -72,7 +74,7 @@ export function assessAccount(result: TargetResult): AccountVerdict | undefined 
         : 'missed'
       : probeOutcome(result.probeMethod, sample.text, result.visionCode);
     return {
-      automatic: result.probeMethod === 'ciallo' && probe === 'missed' ? 'degraded' : 'pending',
+      automatic: isQuickProbe(result.probeMethod) && probe === 'missed' ? 'degraded' : 'pending',
       reason: 'probe',
       probe,
     };

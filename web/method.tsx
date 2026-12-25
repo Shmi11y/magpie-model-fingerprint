@@ -8,6 +8,7 @@ export function methodLabel(method: TestMethod | undefined, locale: Locale) {
   const tr = lang(locale);
   return {
     smart: tr('智能检测', '智慧檢測', 'Smart check'),
+    quick: tr('快速测试', '快速測試', 'Quick test'),
     combo: tr('自由组合', '自由組合', 'Custom mix'),
     custom: tr('自定义题目', '自訂題目', 'Custom question'),
     ice: tr('冰块常识', '冰塊常識', 'Ice puzzle'),
@@ -20,6 +21,7 @@ export function methodLabel(method: TestMethod | undefined, locale: Locale) {
     animation: tr('鹈鹕骑车动画', '鵜鶘騎車動畫', 'Animated pelican'),
     fingerprint: tr('模型指纹', '模型指紋', 'Fingerprint'),
     ciallo: tr('Ciallo 快测', 'Ciallo 快測', 'Ciallo'),
+    dingdong: tr('叮咚鸡快测', '叮咚雞快測', 'Dingdong'),
     carwash: tr('50 米洗车', '50 公尺洗車', 'Car wash'),
     candy: tr('糖果推理', '糖果推理', 'Candy puzzle'),
     format: tr('指令遵循', '指令遵循', 'Instructions'),
@@ -35,6 +37,11 @@ export function methodHint(method: TestMethod, locale: Locale) {
       '先发 ciallo。异常或抽中时再测两题，答错后用指纹复核。',
       '先發 ciallo。異常或抽中時再測兩題，答錯後以指紋複核。',
       'Ciallo first. Two follow-up questions on misses or random audits, then fingerprints for errors.',
+    ),
+    quick: tr(
+      '合并 Ciallo 与叮咚鸡快测：依次校验颜文字与「大狗叫」，任一异常判疑似降智，不回复判限流。',
+      '合併 Ciallo 與叮咚雞快測：依序校驗顏文字與「大狗叫」，任一異常判疑似降智，不回覆判限流。',
+      'Runs Ciallo + Dingdong in fresh chats. Checks kaomoji and "大狗叫"; misses flag suspected degradation.',
     ),
     combo: tr(
       '依次执行所选题目，每题独立对话。',
@@ -75,14 +82,19 @@ export function methodHint(method: TestMethod, locale: Locale) {
     ),
     schedule: tr('求任务开始与完工时间。', '求任務開始和完工時間。', 'Solve task dependencies.'),
     fingerprint: tr(
-      '三次数字采样，与参考库对比。',
-      '三次數字取樣，與參考庫比對。',
-      'Compare three numeric samples to the reference bank.',
+      '数字采样与参考库对比，标准 3 轮精准识别底层模型。',
+      '數字取樣與參考庫比對，標準 3 輪精準識別底層模型。',
+      'Compare 3 numeric samples to the reference bank to identify the exact model.',
     ),
     ciallo: tr(
       '新对话只发 ciallo。不回复判为限流，回复不含颜文字判为疑似降智，含颜文字为快测正常。',
       '新對話只發 ciallo。不回覆判為限流，回覆不含顏文字判為疑似降智，含顏文字為快測正常。',
       'Fresh chat with just ciallo. No reply flags rate limit; reply without kaomoji flags suspected degradation.',
+    ),
+    dingdong: tr(
+      '新对话只发 叮咚鸡。不回复判为限流，回复不含「大狗叫」判为疑似降智，含「大狗叫」为快测正常。',
+      '新對話只發 叮咚雞。不回覆判為限流，回覆不含「大狗叫」判為疑似降智，含「大狗叫」為快測正常。',
+      'Fresh chat with just 叮咚鸡. No reply flags rate limit; reply without 大狗叫 flags suspected degradation.',
     ),
     carwash: tr(
       '洗车店只有 50 米，检查能否按要求只答“开车”。',
@@ -122,16 +134,21 @@ export function MethodPicker({
   onChange,
   compact = false,
   savedMethod,
+  fingerprintRounds,
+  onFingerprintRoundsChange,
 }: {
   locale: Locale;
   method?: TestMethod;
   onChange: (value: TestMethod) => void;
   compact?: boolean;
   savedMethod?: TestMethod;
+  fingerprintRounds?: 1 | 3 | 'auto';
+  onFingerprintRoundsChange?: (rounds: 1 | 3 | 'auto') => void;
 }) {
   const tr = lang(locale);
   const cost = {
     smart: tr('按需', '按需', 'Variable'),
+    quick: tr('极低', '極低', 'Minimal'),
     combo: tr('按选题', '依選題', 'Variable'),
     custom: tr('不定', '不定', 'Variable'),
     ice: tr('低', '低', 'Low'),
@@ -143,6 +160,7 @@ export function MethodPicker({
     schedule: tr('高', '高', 'High'),
     animation: tr('高', '高', 'High'),
     ciallo: tr('极低', '極低', 'Minimal'),
+    dingdong: tr('极低', '極低', 'Minimal'),
     carwash: tr('低', '低', 'Low'),
     format: tr('低', '低', 'Low'),
     toolcall: tr('极低', '極低', 'Minimal'),
@@ -154,16 +172,86 @@ export function MethodPicker({
   const label = compact
     ? tr('复测方式', '複測方式', 'Retest method')
     : tr('检测方式', '檢測方式', 'Test method');
+  const slowMethods: TestMethod[] = ['toolcall', 'vision', 'candy', 'pelican', 'animation'];
+  const quickMethods: { id: TestMethod; label: string }[] = [
+    { id: 'ciallo', label: tr('Ciallo 快测', 'Ciallo 快測', 'Ciallo') },
+    { id: 'dingdong', label: tr('叮咚鸡快测', '叮咚雞快測', 'Dingdong') },
+  ];
+  const isQuick = method === 'quick' || method === 'ciallo' || method === 'dingdong';
+  const isLegacySlow =
+    !isQuick &&
+    method !== 'fingerprint' &&
+    method !== 'combo' &&
+    method !== 'smart';
+  const isSlow = slowMethods.includes(method) || isLegacySlow;
   const info = (m: TestMethod) =>
-    (m === 'smart' ? '1–6' : m === 'combo' ? '1–17' : requestsPerTarget(m)) +
+    (m === 'smart'
+      ? '1–6'
+      : m === 'combo'
+        ? '1–18'
+        : requestsPerTarget(m)) +
     tr(' 次请求', ' 次請求', ' request(s)') +
     ' · ' +
     tr('预计消耗', '預計用量', 'Est. usage ') +
     cost[m];
-  const featured: TestMethod[] = ['smart', 'fingerprint', 'ciallo', 'combo'];
-  const shortReq = (m: TestMethod) =>
-    (m === 'smart' ? '1–6' : m === 'combo' ? '1–17' : requestsPerTarget(m)) +
-    tr(' 次', ' 次', ' req');
+  const groupedOptions: { value: TestMethod; label: string; detail: string; group: string }[] = [
+    {
+      value: 'fingerprint',
+      label: methodLabel('fingerprint', locale),
+      detail:
+        '3 ' +
+        tr('次请求 · 识别具体降智模型', '次請求 · 識別具體降智模型', 'req · Identifies exact model'),
+      group: tr('模型指纹（识别真身）', '模型指紋（識別真身）', 'Fingerprint (Exact Model)'),
+    },
+    ...(method === 'quick' || savedMethod === 'quick'
+      ? [
+          {
+            value: 'quick' as TestMethod,
+            label: methodLabel('quick', locale),
+            detail: 'Ciallo + 叮咚鸡 · ' + info('quick'),
+            group: tr('快速测试（查降智 / 限流）', '快速測試（查降智 / 限流）', 'Quick Check'),
+          },
+        ]
+      : []),
+    {
+      value: 'ciallo',
+      label: methodLabel('ciallo', locale),
+      detail: info('ciallo'),
+      group: tr('快速测试（查降智 / 限流）', '快速測試（查降智 / 限流）', 'Quick Check'),
+    },
+    {
+      value: 'dingdong',
+      label: methodLabel('dingdong', locale),
+      detail: info('dingdong'),
+      group: tr('快速测试（查降智 / 限流）', '快速測試（查降智 / 限流）', 'Quick Check'),
+    },
+    ...slowMethods.map((value) => ({
+      value,
+      label: methodLabel(value, locale),
+      detail: info(value),
+      group: tr('专项评测', '專項評測', 'Capability'),
+    })),
+    ...(!compact || method === 'combo' || savedMethod === 'combo'
+      ? [
+          {
+            value: 'combo' as TestMethod,
+            label: methodLabel('combo', locale),
+            detail: info('combo'),
+            group: tr('组合测试', '組合測試', 'Composite'),
+          },
+        ]
+      : []),
+    ...(method === 'smart' || savedMethod === 'smart'
+      ? [
+          {
+            value: 'smart' as TestMethod,
+            label: methodLabel('smart', locale),
+            detail: info('smart'),
+            group: tr('兼容旧计划', '相容舊計畫', 'Legacy'),
+          },
+        ]
+      : []),
+  ];
   if (compact) {
     return (
       <div className="quick-method">
@@ -172,67 +260,125 @@ export function MethodPicker({
           <AppMenu
             label={label}
             value={method}
-            options={methods
-              .filter(
-                (m) =>
-                  !['combo', 'custom'].includes(m) || m === method || m === savedMethod,
-              )
-              .map((value) => ({
-                value,
-                label: methodLabel(value, locale),
-                detail: info(value),
-              }))}
+            options={groupedOptions}
             onChange={(v) => onChange(v as TestMethod)}
           />
         </div>
       </div>
     );
   }
+  const topCards = [
+    {
+      key: 'fingerprint',
+      title: tr('模型指纹', '模型指紋', 'Fingerprint'),
+      badge: tr('3 次 · 辨真身', '3 次 · 辨真身', '3 req · Exact'),
+      desc: tr(
+        '测出具体降智到哪个模型（如 astra → 5.6-luna）。',
+        '測出具體降智到哪個模型。',
+        'Identifies the exact underlying model.',
+      ),
+      active: method === 'fingerprint',
+      onClick: () => onChange('fingerprint'),
+    },
+    {
+      key: 'quick',
+      title: tr('快速测试', '快速測試', 'Quick test'),
+      badge:
+        method === 'ciallo'
+          ? tr('Ciallo · 1 次', 'Ciallo · 1 次', 'Ciallo · 1 req')
+          : method === 'dingdong'
+            ? tr('叮咚鸡 · 1 次', '叮咚雞 · 1 次', 'Dingdong · 1 req')
+            : tr('1 次 · 极低', '1 次 · 極低', '1 req · Minimal'),
+      desc: tr(
+        'Ciallo 或叮咚鸡快筛降智与限流，极低消耗。',
+        'Ciallo 或叮咚雞快篩降智與限流，極低消耗。',
+        'Ciallo or Dingdong for ultra-cheap degradation screening.',
+      ),
+      active: isQuick,
+      onClick: () => {
+        if (!isQuick) onChange('ciallo');
+      },
+    },
+    {
+      key: 'slow',
+      title: tr('专项评测', '專項評測', 'Capability'),
+      badge: isSlow ? methodLabel(method, locale) : tr('1 次 · 测能力', '1 次 · 測能力', '1 req · Probes'),
+      desc: tr(
+        '防阉割（工具调用 / 看图）、糖果推理与鹈鹕骑车 SVG / 动画。',
+        '防閹割（工具呼叫 / 看圖）、糖果推理與鵜鶘騎車 SVG / 動畫。',
+        'Anti-nerf (tools / vision), Candy reasoning & Pelican SVG.',
+      ),
+      active: isSlow,
+      onClick: () => {
+        if (!isSlow) onChange('toolcall');
+      },
+    },
+  ];
   return (
     <div className="mode-cards-wrap">
-      <div className="mode-cards-grid" role="group" aria-label={label}>
-        {featured.map((id) => (
+      <div className="mode-cards-grid mode-cards-3" role="group" aria-label={label}>
+        {topCards.map((card) => (
           <button
-            key={id}
+            key={card.key}
             type="button"
-            className={'mode-card' + (method === id ? ' on' : '')}
-            aria-pressed={method === id}
-            onClick={() => onChange(id)}
+            className={'mode-card' + (card.active ? ' on' : '')}
+            aria-pressed={card.active}
+            onClick={card.onClick}
           >
             <span className="mode-card-head">
-              <strong>{methodLabel(id, locale)}</strong>
-              <span className="mode-card-req">{shortReq(id)}</span>
+              <strong>{card.title}</strong>
+              <span className="mode-card-req">{card.badge}</span>
             </span>
-            <span className="mode-card-desc">{methodHint(id, locale)}</span>
+            <span className="mode-card-desc">{card.desc}</span>
           </button>
         ))}
       </div>
-      <div className="mode-more-bar">
-        <div className="catalog-field">
-          <span>{tr('全部检测方式', '全部檢測方式', 'All methods')}</span>
-          <AppMenu
-            label={label}
-            value={method}
-            options={methods.map((value) => ({
-              value,
-              label: methodLabel(value, locale),
-              detail: info(value),
-            }))}
-            onChange={(v) => onChange(v as TestMethod)}
-          />
+      {isQuick && (
+        <div
+          className="slow-picker-tray"
+          role="group"
+          aria-label={tr('快速测试细分', '快速測試細分', 'Quick test options')}
+        >
+          <div className="slow-group-chips">
+            {quickMethods.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={'slow-chip' + (method === item.id ? ' on' : '')}
+                aria-pressed={method === item.id}
+                title={methodHint(item.id, locale)}
+                onClick={() => onChange(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <div className="slow-picker-hint">
+            <strong>{info(method)}</strong> · {methodHint(method, locale)}
+          </div>
         </div>
-        <div className="mode-more-info">
-          <strong>{info(method)}</strong>
-          <span>
-            {methodHint(method, locale)}{' '}
-            {tr(
-              '实际用量随模型、思考强度和输出变化。',
-              '實際用量隨模型、思考強度和輸出變化。',
-              'Actual usage varies by model, effort and output.',
-            )}
-          </span>
+      )}
+      {isSlow && (
+        <div className="slow-picker-tray" role="group" aria-label={tr('专项评测选项', '專項評測選項', 'Capability probes')}>
+          <div className="slow-group-chips">
+            {slowMethods.map((id) => (
+              <button
+                key={id}
+                type="button"
+                className={'slow-chip' + (method === id ? ' on' : '')}
+                aria-pressed={method === id}
+                title={methodHint(id, locale)}
+                onClick={() => onChange(id)}
+              >
+                {methodLabel(id, locale)}
+              </button>
+            ))}
+          </div>
+          <div className="slow-picker-hint">
+            <strong>{info(method)}</strong> · {methodHint(method, locale)}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -286,6 +432,21 @@ export function ProbeReply({ result, locale }: { result: TargetResult; locale: L
                 '疑似降智 · 未检出颜文字',
                 '疑似降智 · 未檢出顏文字',
                 'Suspected degradation · No kaomoji detected',
+              )}
+        </p>
+      )}
+      {method === 'dingdong' && result.verdict?.probe && (
+        <p>
+          {result.verdict.probe === 'passed'
+            ? tr(
+                '快测正常 · 检出「大狗叫」',
+                '快測正常 · 檢出「大狗叫」',
+                'Quick check passed · "大狗叫" detected',
+              )
+            : tr(
+                '疑似降智 · 未检出「大狗叫」',
+                '疑似降智 · 未檢出「大狗叫」',
+                'Suspected degradation · "大狗叫" not detected',
               )}
         </p>
       )}

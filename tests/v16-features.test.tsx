@@ -130,9 +130,8 @@ test('Overview renders fine-grained badge filter chips, batch toggle, and summar
     />,
   );
   expect(html).toContain('批量操作');
-  expect(html).toContain('复制汇总');
-  expect(html).toContain('CSV');
-  expect(html).toContain('限流降智');
+  expect(html).toContain('排序：异常优先');
+  expect(html).toContain('限流');
 
   const sample = [
     {

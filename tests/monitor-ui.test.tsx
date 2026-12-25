@@ -170,8 +170,8 @@ test('automatic tests default to Codex without selecting a model or changing an 
   expect(initial).toContain('监测模型');
   expect(initial).toContain('5 小时');
   expect(initial).toContain('监测对象');
-  expect(initial).toContain('检测策略');
-  expect(initial).toContain('提醒规则');
+  expect(initial).toContain('巡检频率');
+  expect(initial).toContain('推送提醒');
   expect(initial).not.toContain('尚未开启');
   expect(initial).toContain('覆盖 0/4 个账号 · 每轮 0 次请求');
   expect(initial).toMatch(/<button[^>]*class="primary-button"[^>]*type="button"[^>]*disabled/);

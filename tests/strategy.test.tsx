@@ -113,7 +113,7 @@ test('strategy validation, limits, estimates and manual editing', () => {
       change={() => {}}
     />,
   );
-  expect(html).toContain('精确数学');
+  expect(html).toContain('糖果推理');
   expect(html).toContain('保存题目');
 });
 test('capability requires independent failures. Errors, conflicts, weak style and unavailable evidence cannot confirm it', () => {
@@ -426,13 +426,21 @@ test('mixed smart round gates extra calls, excludes exhausted and failed account
     await api('retention', { days: 30 });
     expect((await api('bootstrap')).retentionDays).toBe(30);
     await api('jobs', undefined, 'DELETE');
-    const exhausted = await run({
+    // Explicit manual runs with accountLimit: 0 are not silently blocked by the monitor's cap,
+    // while runs carrying an explicit accountLimit still enforce the persisted daily budget.
+    const manualAllowed = await run({
       ...settings,
       accountLimit: 0,
       targets: [{ account: 'fine', model }],
     });
-    expect(exhausted.results[0].skip).toBe('budget');
-    expect(exhausted.results[0].provenance).toHaveLength(0);
+    expect(manualAllowed.results[0].skip).toBeUndefined();
+    const capped = await run({
+      ...settings,
+      accountLimit: 4,
+      targets: [{ account: 'fine', model }],
+    });
+    expect(capped.results[0].skip).toBe('budget');
+    expect(capped.results[0].provenance).toHaveLength(0);
   } finally {
     await service?.close();
     gateway.stop(true);

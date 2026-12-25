@@ -591,6 +591,7 @@ export async function startServer(input: Options = {}) {
                   animation:
                     '<svg viewBox="0 0 100 100"><circle r="8" cx="10" cy="50"><animateTransform attributeName="transform" type="translate" from="0 0" to="60 0" dur="3s" repeatCount="indefinite"/></circle></svg>',
                   ciallo: 'Ciallo～(∠・ω< )⌒☆',
+                  dingdong: '大狗叫！',
                   carwash: '开车',
                   candy: '21',
                   format: '{"odd":[9,25]}',
@@ -858,8 +859,9 @@ export async function startServer(input: Options = {}) {
     }
     // Reject malformed targets before allowing any reference download.
     const job = createJob(config, cat.models, '', cat.accounts);
-    // The saved daily cap applies to quick checks and manual retries as well.
-    const cap = presets.get(ACCOUNT_MONITOR_ID)?.config.accountLimit;
+    // Apply the saved daily cap only to background scheduled monitor runs so
+    // explicit user-triggered manual tests and retests are never silently skipped.
+    const cap = preset ? presets.get(ACCOUNT_MONITOR_ID)?.config.accountLimit : undefined;
     if (cap && !external) job.config.accountLimit = Math.min(cap, job.config.accountLimit || cap);
     if (Object.keys(headers).length) job.config.headerNames = Object.keys(headers);
     const needsBank =

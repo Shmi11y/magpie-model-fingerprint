@@ -15,9 +15,12 @@ import {
   Database,
   DownloadSimple,
   GithubLogo,
+  Info,
   Lightning,
+  MagnifyingGlass,
   Moon,
   Monitor,
+  Pulse,
   ShieldCheck,
   Stop,
   Sun,
@@ -63,6 +66,7 @@ import { ACCOUNT_MONITOR_ID } from '../src/types';
 import { MonitorSettings, type MonitorAction } from './monitor-settings';
 import { stripLegacyLabel } from './badge';
 import { useSlidingThumb } from './motion';
+import { copyText } from './clipboard';
 import { AccountVerdicts, VerdictBadge, VerdictEditor, VerdictEvidence } from './account-verdict';
 import { localeFor, type Locale } from './locale';
 import './vendor/magpie-ui.css';
@@ -223,7 +227,7 @@ const stateLabel = (t: Text, state: string) =>
   })[state] || state;
 const localize = (t: Text, hans: string, hant: string, english: string) =>
   t.locale === 'en' ? english : t.locale === 'zh-Hant' ? hant : hans;
-const sections = ['accounts', 'manual', 'detect', 'progress', 'history', 'about'] as const;
+const sections = ['accounts', 'manual', 'monitor', 'history'] as const;
 
 function readSavedModel(provider: string): string {
   if (!provider) return '';
@@ -322,6 +326,28 @@ function formatBankDate(builtAt: string | undefined): string {
   return m ? m[1] : builtAt.slice(0, 10);
 }
 
+function pickLatestModel(list: Model[]): Model | undefined {
+  if (!list.length) return undefined;
+  const rank = (m: Model) => {
+    const stem = (m.id.split('/').slice(1).join('/') || m.name).toLowerCase();
+    const verMatch = stem.match(/(?:^|[-_\s/])(\d+)(?:\.(\d+))?(?:\.(\d+))?(?=$|[-_\s/a-z])/);
+    const maj = verMatch ? Number(verMatch[1]) : 0;
+    const min = verMatch?.[2] ? Number(verMatch[2]) : 0;
+    const pat = verMatch?.[3] ? Number(verMatch[3]) : 0;
+    const tier =
+      /(?:^|[-_\s/])(mini|nano|flash|haiku|lite|spark)(?=$|[-_\s/])/.test(stem)
+        ? -2
+        : /(?:^|[-_\s/])(astra|opus|pro|max|ultra)(?=$|[-_\s/])/.test(stem)
+          ? 2
+          : /(?:^|[-_\s/])(sonnet|codex|terra)(?=$|[-_\s/])/.test(stem)
+            ? 1
+            : 0;
+    const dated = /(?:^|[-_\s/])20\d{6}(?=$|[-_\s/])/.test(stem) ? -0.1 : 0;
+    return maj * 1_000_000 + min * 10_000 + pat * 100 + tier + dated;
+  };
+  return list.reduce((best, cur) => (rank(cur) > rank(best) ? cur : best), list[0]);
+}
+
 function App() {
   const [lang, setLang] = useState<Locale>(() => {
     try {
@@ -351,6 +377,27 @@ function App() {
   const [batchProgress, setBatchProgress] = useState('');
   const [statusProvider, setStatusProvider] = useState('');
   const [progressJobId, setProgressJobId] = useState<string>();
+  const [progressOpen, setProgressOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  useEffect(() => {
+    if (!progressOpen && !aboutOpen) return;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (aboutOpen) setAboutOpen(false);
+        else setProgressOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+    };
+  }, [progressOpen, aboutOpen]);
   const [focusAccount, setFocusAccount] = useState<{
     account: string;
     model?: string;
@@ -364,12 +411,14 @@ function App() {
   const updatesEpoch = useRef(0);
   const [scope, setScope] = useState<'all' | 'pairs'>('all');
   const [sourceMode, setSourceMode] = useState<'magpie' | 'external'>('magpie');
+  const isExternal = sourceMode === 'external';
   const [groupChoice, setGroupChoice] = useState('');
   const [extUrl, setExtUrl] = useState('');
   const [extKey, setExtKey] = useState('');
   const [extModel, setExtModel] = useState('');
   const [extApi, setExtApi] = useState<'auto' | 'chat_completions' | 'responses' | 'messages'>('auto');
   const [extPresets, setExtPresets] = useState<ExternalPreset[]>(() => readExternalPresets());
+  const [showManualAdvanced, setShowManualAdvanced] = useState(false);
   const [converting, setConverting] = useState(false);
   const tr = (cn: string, tw: string, en: string) => localize(t, cn, tw, en);
   const [manualModel, setManualModel] = useState('');
@@ -389,8 +438,8 @@ function App() {
   }, [headerText]);
   const [config, setConfig] = useState<RunSettings>({
     ...defaultSettings,
-    method: 'smart',
-    auditPercent: 0,
+    method: 'fingerprint',
+    fingerprintRounds: 3,
   });
   const [expanded, setExpanded] = useState<string | null>(null);
   const [scheduleRefresh, setScheduleRefresh] = useState(0);
@@ -430,10 +479,11 @@ function App() {
       if (e.source !== window.parent) return;
       const m = e.data;
       if (m?.magpie === 1 && m.event === 'action' && m.data?.provider?.id) {
+        setStatusProvider(m.data.provider.id);
         setProvider(m.data.provider.id);
         setAccountChoice('');
         setManualAccount('');
-        setSection('manual');
+        setSection('accounts');
       }
     };
     window.addEventListener('message', onMessage);
@@ -514,10 +564,11 @@ function App() {
       setBoot(b);
       if (epoch === updatesEpoch.current) applyUpdates(b);
       if (window.__FINGERPRINT__?.initialProvider) {
-        setSection('manual');
+        setStatusProvider(window.__FINGERPRINT__.initialProvider);
         setProvider(window.__FINGERPRINT__.initialProvider);
         setAccountChoice('');
         setManualAccount('');
+        setSection('accounts');
       }
       setError(b.gateway.error || '');
       if (!b.demo) void checkBank();
@@ -610,7 +661,10 @@ function App() {
     models.find((m) => m.provider.toLowerCase() === 'codex')?.provider ||
     '';
   const providerModels = models.filter((m) => provider === 'all' || m.provider === provider);
-  const chosenModel = providerModels.some((m) => m.id === manualModel) ? manualModel : '';
+  const defaultManualModel = pickLatestModel(providerModels)?.id ?? '';
+  const chosenModel = providerModels.some((m) => m.id === manualModel)
+    ? manualModel
+    : defaultManualModel;
   const providerAccounts = boot?.accounts.filter((account) => account.provider === provider) ?? [];
   const defaultAccount = localize(t, '自动路由', '自動路由', 'Automatic routing');
   const accountText = accountChoice === 'manual' ? manualAccount.trim() : accountChoice.slice(3);
@@ -672,7 +726,7 @@ function App() {
   const planModel =
     overviewModels.length === 1
       ? overviewModels[0]
-      : (savedOverviewModel ?? recentOverviewModel ?? overviewProviderModels[0]);
+      : (savedOverviewModel ?? recentOverviewModel ?? pickLatestModel(overviewProviderModels));
   const readyPlan =
     planModel &&
     overviewAccounts.length > 0 &&
@@ -685,7 +739,7 @@ function App() {
           model: planModel.id,
           settings: monitor
             ? monitor.config
-            : ({ ...defaultSettings, method: 'smart', auditPercent: 0 } as RunSettings),
+            : ({ ...defaultSettings, method: 'fingerprint', fingerprintRounds: 3 } as RunSettings),
           count: overviewAccounts.length,
         }
       : undefined;
@@ -750,7 +804,7 @@ function App() {
         setProgressJobId(j.id);
         setHistory((h) => [j, ...h.filter((x) => x.id !== j.id)]);
         setExpanded(j.results[0]?.id || null);
-        if (i === 0) setSection('progress');
+        if (i === 0) setProgressOpen(true);
         while (i < modelsToRun.length - 1 && !terminal(j.state) && !stopQueue.current && pageMounted.current) {
           await new Promise((r) => setTimeout(r, 900));
           try {
@@ -796,7 +850,7 @@ function App() {
       setProgressJobId(j.id);
       setHistory((h) => [j, ...h.filter((x) => x.id !== j.id)]);
       setExpanded(j.results[0]?.id || null);
-      if (!plan) setSection('progress');
+      if (!plan) setProgressOpen(true);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -1031,7 +1085,7 @@ function App() {
       setMonitor(item);
       if (action.action === 'convert') {
         setConverting(false);
-        setSection('detect');
+        setSection('monitor');
       }
       setScheduleRefresh((v) => v + 1);
       return true;
@@ -1043,11 +1097,11 @@ function App() {
     }
   };
   const titles = {
-    detect: localize(t, '自动检测', '自動檢測', 'Automatic tests'),
-    manual: localize(t, '手动检测', '手動檢測', 'Manual test'),
-    progress: localize(t, '检测进度', '檢測進度', 'Progress'),
     accounts: localize(t, '总览', '總覽', 'Overview'),
-    history: t.history,
+    manual: localize(t, '手动检测', '手動檢測', 'Manual Test'),
+    monitor: localize(t, '自动巡检', '自動巡檢', 'Auto Monitor'),
+    history: localize(t, '检测历史', '檢測歷史', 'History'),
+    progress: localize(t, '检测进度', '檢測進度', 'Progress'),
     about: t.about,
   };
   const monitorStatusLabel = monitorRunning
@@ -1125,13 +1179,31 @@ function App() {
               onClick={() => setSection(id)}
             >
               {titles[id]}
-              {id === 'progress' && (activeJob || monitorRunning) && (
+              {id === 'monitor' && monitorRunning && (
                 <span className="tab-live-dot" aria-hidden="true" />
               )}
             </button>
           ))}
         </nav>
         <div className="page-status">
+          {(activeJob || monitorRunning) && (
+            <button
+              type="button"
+              className={'progress-trigger is-live' + (progressOpen ? ' is-open' : '')}
+              onClick={() => {
+                if (activeJob) setProgressJobId(activeJob.id);
+                setProgressOpen((v) => !v);
+              }}
+              title={localize(t, '查看实时检测进度', '查看即時檢測進度', 'View live progress')}
+            >
+              <span className="tab-live-dot" aria-hidden="true" />
+              <span>
+                {activeJob
+                  ? `${localize(t, '检测中', '檢測中', 'Running')} ${activeJob.results.filter((r) => terminal(r.state)).length}/${activeJob.results.length}`
+                  : localize(t, '巡检中', '巡檢中', 'Monitoring')}
+              </span>
+            </button>
+          )}
           {boot && !boot.demo && (
             <button
               type="button"
@@ -1175,11 +1247,6 @@ function App() {
               )}
             </button>
           )}
-          {section === 'accounts' && (monitorRunning || monitor?.nextRunAt != null) && (
-            <button type="button" className="plan-link-inline" onClick={() => setSection('detect')}>
-              {monitorStatusLabel}
-            </button>
-          )}
           <AlertCenter
             jobs={history}
             locale={t.locale}
@@ -1220,6 +1287,15 @@ function App() {
           >
             <ArrowClockwise size={15} />
           </button>
+          <button
+            type="button"
+            className={'icon icon-button' + (aboutOpen ? ' is-on' : '')}
+            onClick={() => setAboutOpen(true)}
+            aria-label={titles.about}
+            title={titles.about}
+          >
+            <Info size={15} />
+          </button>
           {!embedded && (
             <>
               <button
@@ -1255,21 +1331,6 @@ function App() {
         role="tabpanel"
         aria-labelledby={`tab-${section}`}
       >
-        {(section === 'detect' || section === 'manual') && (
-          <header className="lab-flex lab-heading compact-bar">
-            <h1>{titles[section]}</h1>
-            <small>
-              {boot?.bank?.modelCount != null
-                ? localize(t, '参考库', '參考庫', 'Reference') +
-                  ' · ' +
-                  boot.bank.modelCount +
-                  ' ' +
-                  localize(t, '个模型', '個模型', 'models')
-                : ''}
-            </small>
-          </header>
-        )}
-
         {error && (
           <div className="notice error" role="alert">
             <WarningCircle size={18} />
@@ -1280,8 +1341,8 @@ function App() {
           </div>
         )}
         {boot && (
-          <div hidden={section !== 'detect'}>
-            <div className="monitor-workspace">
+          <div hidden={section !== 'monitor'}>
+            <div className="monitor-workspace view-stage">
               <MonitorSettings
                 requestsToday={boot.requestsToday}
                 key={monitor?.savedAt ?? 0}
@@ -1311,140 +1372,17 @@ function App() {
                   }
                 }}
               />
-              {section === 'detect' &&
-                job &&
-                job.preset?.id === ACCOUNT_MONITOR_ID &&
-                !terminal(job.state) && (
-                  <JobView
-                    key={job.id}
-                    job={job}
-                    t={t}
-                    expanded={expanded}
-                    setExpanded={setExpanded}
-                    onCancel={() => cancel(job.id)}
-                    onDownload={() => download(job.id)}
-                    onVerdict={(id, status) => changeVerdict(job.id, id, status)}
-                  />
-                )}
             </div>
           </div>
         )}
-        {section === 'progress' ? (
-          (() => {
-            const current =
-              (progressJobId ? history.find((j) => j.id === progressJobId) : undefined) ??
-              activeJob ??
-              job ??
-              history[0];
-            const recent = history.slice(0, 6);
-            return (
-              <div className="progress-page view-stage" key="progress">
-                {recent.length > 1 && (
-                  <div className="progress-switcher" role="tablist" aria-label={titles.progress}>
-                    {recent.map((item) => {
-                      const running = !terminal(item.state);
-                      const doneCount = item.results.filter((r) => terminal(r.state)).length;
-                      const selectedItem = current?.id === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          className={'progress-pill' + (selectedItem ? ' on' : '') + (running ? ' is-live' : '')}
-                          onClick={() => {
-                            setProgressJobId(item.id);
-                            setExpanded(item.results[0]?.id || null);
-                          }}
-                        >
-                          <span className={'progress-dot ' + item.state} aria-hidden="true" />
-                          <span>{methodLabel(item.config.method, t.locale)}</span>
-                          <small>
-                            {doneCount}/{item.results.length}
-                          </small>
-                          <small>
-                            {new Date(item.createdAt).toLocaleTimeString(t.locale, {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              hour12: false,
-                            })}
-                          </small>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                {current ? (
-                  <div id="current-results">
-                    <JobView
-                      key={current.id}
-                      job={current}
-                      bankModels={boot?.bank?.models}
-                      t={t}
-                      expanded={expanded}
-                      setExpanded={setExpanded}
-                      onCancel={() => cancel(current.id)}
-                      onDownload={(redact) => download(current.id, redact)}
-                      onProtect={(next) => toggleProtect(current.id, next)}
-                      onRerun={
-                        !current.config.headerNames?.length
-                          ? current.external
-                            ? extKey.trim()
-                              ? () =>
-                                  void startExternal({
-                                    baseUrl: current.external!.baseUrl,
-                                    model: current.external!.model,
-                                    api: current.config.api,
-                                  })
-                              : undefined
-                            : () =>
-                                void quickTest(
-                                  current.config.targets,
-                                  current.config.method ?? 'fingerprint',
-                                  current.config,
-                                )
-                          : undefined
-                      }
-                      onRedraw={(rid, idx) => redrawSample(current.id, rid, idx)}
-                      onVerdict={(id, status) => changeVerdict(current.id, id, status)}
-                    />
-                  </div>
-                ) : (
-                  <section className="panel progress-empty">
-                    <h2>{titles.progress}</h2>
-                    <p className="muted-line">
-                      {localize(
-                        t,
-                        '当前暂无进行中或近期的检测任务。发起一次检测后，这里会实时展示采样进度、提示词与逐条结果。',
-                        '目前暫無進行中或近期的檢測任務。發起一次檢測後，這裡會即時展示取樣進度、提示詞與逐條結果。',
-                        'No active or recent detection runs yet. Start a run from Overview or Manual test to follow live sampling progress here.',
-                      )}
-                    </p>
-                    <div className="lab-flex">
-                      <button
-                        type="button"
-                        className="primary-button"
-                        onClick={() => setSection('accounts')}
-                      >
-                        {localize(t, '前往总览', '前往總覽', 'Go to Overview')}
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        onClick={() => setSection('manual')}
-                      >
-                        {localize(t, '去手动检测', '去手動檢測', 'Open Manual test')}
-                      </button>
-                    </div>
-                  </section>
-                )}
-              </div>
-            );
-          })()
-        ) : section === 'history' ? (
+        {section === 'history' ? (
           <div className="view-stage" key="history">
             <History
               onRestore={load}
               retentionDays={boot?.retentionDays ?? 0}
-              onRetry={(j, targets) => quickTest(targets, j.config.method ?? 'fingerprint', j.config)}
+              onRetry={(j, targets) =>
+                quickTest(targets, j.config.method ?? 'fingerprint', j.config)
+              }
               bankModels={boot?.bank?.models}
               history={history}
               t={t}
@@ -1458,111 +1396,9 @@ function App() {
               onVerdict={changeVerdict}
             />
           </div>
-        ) : section === 'about' ? (
-          <div className="view-stage" key="about">
-            <About
-              t={t}
-              version={boot?.version ?? buildVersion}
-              boot={boot}
-              checkingBank={checkingBank}
-              starting={starting}
-              onCheckBank={() => void checkBank(true)}
-            />
-          </div>
         ) : section === 'accounts' ? (
           boot && (
             <div className="view-stage" key="accounts">
-              {(() => {
-                const byProv = new Map<string, { degraded: number; limited: number }>();
-                for (const a of boot.accounts) {
-                  if (a.badge !== 'degraded' && a.badge !== 'limited') continue;
-                  const entry = byProv.get(a.provider) ?? { degraded: 0, limited: 0 };
-                  if (a.badge === 'degraded') entry.degraded++;
-                  else entry.limited++;
-                  byProv.set(a.provider, entry);
-                }
-                const allProviders = new Set(boot.accounts.map((a) => a.provider));
-                if (allProviders.size < 2 || byProv.size === 0) return null;
-                return (
-                  <div className="global-anomaly-bar" role="status">
-                    <strong>
-                      {localize(t, '全供应商异常汇总', '全供應商異常彙總', 'All-provider issues')}
-                    </strong>
-                    <div className="global-anomaly-chips">
-                      {[...byProv.entries()].map(([prov, counts]) => (
-                        <button
-                          key={prov}
-                          type="button"
-                          className={'global-anomaly-chip' + (prov === overviewSource ? ' active' : '')}
-                          onClick={() => setStatusProvider(prov)}
-                        >
-                          <span>{prov}</span>
-                          {counts.degraded > 0 && (
-                            <em className="anom-deg">🟠 {counts.degraded}</em>
-                          )}
-                          {counts.limited > 0 && (
-                            <em className="anom-lim">🔴 {counts.limited}</em>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })()}
-              {activeJob && (
-                <div className="lab-flex quick-progress" role="status">
-                  <span>
-                    {batchProgress} {t.running} ·{' '}
-                    {activeJob.results.filter((r) => terminal(r.state)).length} /{' '}
-                    {activeJob.results.length}
-                    {(() => {
-                      if (activeJob.pacingUntil && activeJob.pacingUntil > liveNow) {
-                        const waitSec = Math.max(
-                          1,
-                          Math.ceil((activeJob.pacingUntil - liveNow) / 1000),
-                        );
-                        return (
-                          ' · ' +
-                          localize(
-                            t,
-                            `等待防风控间隔 ${waitSec}s…`,
-                            `等待防風控間隔 ${waitSec}s…`,
-                            `Anti-risk pause ${waitSec}s…`,
-                          )
-                        );
-                      }
-                      const rt = activeJob.results.find((r) => r.state === 'running')?.target;
-                      const label = rt
-                        ? stripLegacyLabel(rt.accountName || '') || rt.account
-                        : '';
-                      return label ? ' · ' + label : '';
-                    })()}
-                    {(() => {
-                      const eta = estimateRemainingSec(activeJob, liveNow);
-                      return eta
-                        ? ' · ' +
-                            localize(t, '预计剩余 ', '預計剩餘 ', 'ETA ') +
-                            formatEta(eta, t)
-                        : '';
-                    })()}
-                  </span>
-                  <div className="lab-flex">
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      onClick={() => {
-                        setProgressJobId(activeJob.id);
-                        setSection('progress');
-                      }}
-                    >
-                      {localize(t, '查看进度', '查看進度', 'View progress')}
-                    </button>
-                    <button className="secondary-button" onClick={() => void cancel(activeJob.id)}>
-                      {localize(t, '停止检测', '停止檢測', 'Stop')}
-                    </button>
-                  </div>
-                </div>
-              )}
               {showComparison && <Comparison jobs={history} locale={t.locale} open />}
               <AccountVerdicts
                 key={statusProvider}
@@ -1571,18 +1407,23 @@ function App() {
                 defaultModel={planModel?.id}
                 onTestAll={(chosenQuickMethod) => {
                   if (readyPlan) {
-                    const nextSettings =
-                      chosenQuickMethod && !monitor
-                        ? { ...readyPlan.settings, method: chosenQuickMethod }
-                        : readyPlan.settings;
+                    const nextSettings = chosenQuickMethod
+                      ? { ...readyPlan.settings, method: chosenQuickMethod }
+                      : readyPlan.settings;
                     return void start({ ...readyPlan, settings: nextSettings });
                   }
-                  setScope('all');
-                  setSection('manual');
-                  if (overviewSource) setProvider(overviewSource);
-                  setManualModel(planModel?.id ?? '');
-                  if (monitor && overviewModels.length)
-                    setConfig({ ...defaultSettings, ...monitor.config });
+                  const fallbackModel = planModel?.id ?? overviewProviderModels[0]?.id;
+                  if (fallbackModel && overviewAccounts.length) {
+                    const method = chosenQuickMethod ?? 'fingerprint';
+                    return void quickTest(
+                      overviewAccounts.map((a) => ({
+                        model: fallbackModel,
+                        account: a.id,
+                        accountName: a.name,
+                      })),
+                      method,
+                    );
+                  }
                 }}
                 testAllCount={readyPlan?.count}
                 testAllDisabled={!!readyPlan && quickBusy}
@@ -1650,7 +1491,7 @@ function App() {
                         return res;
                       }
                 }
-                initialMethod={monitor?.config.method ?? (monitor ? 'fingerprint' : 'smart')}
+                initialMethod={monitor?.config.method ?? 'fingerprint'}
                 quickSettings={monitor?.config}
                 policy={monitor?.policy}
                 provider={statusProvider}
@@ -1668,105 +1509,123 @@ function App() {
             </div>
           )
         ) : section === 'manual' ? (
-          <div className="manual-workspace view-stage" key="manual">
-            <section className="list monitor-settings">
-              <header className="monitor-header">
-                <div>
-                  <div
-                    ref={scopeThumb.ref}
-                    className={'test-scope' + (scopeThumb.hasThumb ? ' has-thumb' : '')}
-                    role="group"
-                    aria-label={tr('检测范围', '檢測範圍', 'Test scope')}
+          <div className="pool-canvas studio-full view-stage" key="manual">
+            <div className="lab-filters pool-toolbar">
+              <div className="pool-toolbar-left">
+                <div
+                  ref={scopeThumb.ref}
+                  className={'test-scope' + (scopeThumb.hasThumb ? ' has-thumb' : '')}
+                  role="group"
+                  aria-label={tr('检测范围', '檢測範圍', 'Test scope')}
+                >
+                  {scopeThumb.style && (
+                    <span className="seg-thumb" style={scopeThumb.style} aria-hidden="true" />
+                  )}
+                  <button
+                    type="button"
+                    aria-pressed={!isExternal && allAccounts}
+                    disabled={!providerAccounts.length || provider === 'all'}
+                    onClick={() => {
+                      setSourceMode('magpie');
+                      setScope('all');
+                    }}
                   >
-                    {scopeThumb.style && (
-                      <span className="seg-thumb" style={scopeThumb.style} aria-hidden="true" />
-                    )}
-                    <button
-                      type="button"
-                      aria-pressed={sourceMode === 'magpie' && allAccounts}
-                      disabled={!providerAccounts.length || provider === 'all'}
-                      onClick={() => {
-                        setSourceMode('magpie');
-                        setScope('all');
-                      }}
-                    >
-                      {tr('全部账号', '全部帳號', 'All accounts')}
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={sourceMode === 'magpie' && !allAccounts}
-                      onClick={() => {
-                        setSourceMode('magpie');
-                        setScope('pairs');
-                      }}
-                    >
-                      {tr('指定账号', '指定帳號', 'Selected accounts')}
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={sourceMode === 'external'}
-                      onClick={() => setSourceMode('external')}
-                    >
-                      {tr('外部接口', '外部介面', 'External API')}
-                    </button>
-                  </div>
-                  <p role="status">
-                    {sourceMode === 'external'
-                      ? tr(
-                          '直连任意 OpenAI / Anthropic 兼容接口，API Key 仅保留在内存中',
-                          '直連任意 OpenAI / Anthropic 相容介面，API Key 僅保留於記憶體中',
-                          'Direct OpenAI / Anthropic-compatible endpoint; API key stays in memory only',
-                        )
-                      : allAccounts
-                      ? provider +
-                        ' · ' +
-                        providerAccounts.length +
-                        ' ' +
-                        tr('个账号', '個帳號', 'accounts') +
-                        (targetCount > MAX_TARGETS
-                          ? ' · ' +
-                            Math.ceil(targetCount / MAX_TARGETS) +
-                            tr(' 批', ' 批', ' batches')
-                          : '')
+                    {tr('全部账号', '全部帳號', 'All accounts')}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={!isExternal && !allAccounts}
+                    onClick={() => {
+                      setSourceMode('magpie');
+                      setScope('pairs');
+                    }}
+                  >
+                    {tr('指定账号 / 路由组', '指定帳號 / 路由組', 'Selected / Routes')}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={isExternal}
+                    onClick={() => setSourceMode('external')}
+                  >
+                    {tr('外部中转', '外部中轉', 'External Relay')}
+                  </button>
+                </div>
+                <span className="lab-meta" role="status">
+                  {isExternal
+                    ? tr('API Key 仅留内存', 'API Key 僅留記憶體', 'Key stays in memory')
+                    : allAccounts
+                      ? `${provider} · ${providerAccounts.length} ${tr('个账号', '個帳號', 'accounts')}`
                       : localize(
                           t,
-                          `已选 ${selected.length} / ${MAX_TARGETS} 个组合`,
-                          `已選 ${selected.length} / ${MAX_TARGETS} 個組合`,
-                          `${selected.length} / ${MAX_TARGETS} targets selected`,
+                          `已选 ${selected.length} / ${MAX_TARGETS}`,
+                          `已選 ${selected.length} / ${MAX_TARGETS}`,
+                          `${selected.length} / ${MAX_TARGETS}`,
                         )}
-                  </p>
-                </div>
-                <div className="monitor-actions">
-                  {job && job.preset?.id !== ACCOUNT_MONITOR_ID && (
-                    <button
-                      type="button"
-                      className="ghost-button"
-                      onClick={() =>
-                        document
-                          .getElementById('current-results')
-                          ?.scrollIntoView({ block: 'start' })
-                      }
-                    >
-                      {terminal(job.state)
-                        ? localize(t, '查看本次结果', '查看本次結果', 'View results')
-                        : localize(t, '查看检测进度', '查看檢測進度', 'View progress')}
-                      <CaretDown size={14} aria-hidden="true" />
-                    </button>
+                </span>
+                {!isExternal && !allAccounts && selected.length > 0 && (
+                  <button className="ghost-button" type="button" onClick={() => setSelected([])}>
+                    {t.clear}
+                  </button>
+                )}
+              </div>
+              <div className="toolbar-actions pool-toolbar-right">
+                <span aria-live="polite" className="lab-meta">
+                  {localize(
+                    t,
+                    `预计 ${isExternal ? requestRange(config, extValid ? extModelList.length : 0) : estimate} 次请求`,
+                    `預計 ${isExternal ? requestRange(config, extValid ? extModelList.length : 0) : estimate} 次請求`,
+                    `Est. ${isExternal ? requestRange(config, extValid ? extModelList.length : 0) : estimate} req`,
                   )}
-                  <StrategyOptions settings={config} change={setConfig} locale={t.locale} />
-                  {!allAccounts && selected.length > 0 && (
-                    <button
-                      className="secondary-button"
-                      type="button"
-                      onClick={() => setSelected([])}
-                    >
-                      {t.clear}
-                    </button>
-                  )}
-                </div>
-              </header>
-              <div className="monitor-setup manual-setup">
-                {sourceMode === 'external' ? (
+                </span>
+                <button
+                  type="button"
+                  className="secondary-button studio-adv-btn"
+                  aria-expanded={showManualAdvanced}
+                  onClick={() => setShowManualAdvanced((v) => !v)}
+                >
+                  {localize(t, '协议与参数', '協定與參數', 'Parameters')}
+                  <CaretDown size={11} className={showManualAdvanced ? 'rotate' : ''} />
+                </button>
+                {job && job.preset?.id !== ACCOUNT_MONITOR_ID && (
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={() => {
+                      setProgressJobId(job.id);
+                      setProgressOpen(true);
+                    }}
+                  >
+                    {terminal(job.state)
+                      ? localize(t, '上次结果', '上次結果', 'Last result')
+                      : localize(t, '查看进度', '查看進度', 'Progress')}
+                  </button>
+                )}
+                {isExternal ? (
+                  <button
+                    className="primary-button"
+                    type="button"
+                    disabled={!extValid || !configValid || baseBusy}
+                    onClick={() => void startExternal()}
+                  >
+                    {t.start}
+                  </button>
+                ) : (
+                  <button
+                    className="primary-button"
+                    type="button"
+                    disabled={!targetCount || !configValid || quickBusy}
+                    onClick={() => void start()}
+                  >
+                    {allAccounts
+                      ? tr('检测全部账号', '檢測全部帳號', 'Test all accounts')
+                      : t.start}
+                  </button>
+                )}
+              </div>
+            </div>
+            <section className="list studio-card">
+              <div className="studio-row">
+                {isExternal ? (
                   <div className="external-panel">
                     {extPresets.length > 0 && (
                       <div className="ext-presets">
@@ -2000,20 +1859,14 @@ function App() {
                   )}
                 </div>
                 )}
-                {sourceMode === 'magpie' && chosenModel && (() => {
-                  const hit = bankHasModel(boot?.bank?.models, chosenModel);
-                  if (hit === undefined) return null;
-                  return (
-                    <div className="model-bank-row">
-                      <span className={'in-bank-badge ' + (hit ? 'yes' : 'no')}>
-                        {hit
-                          ? localize(t, '参考库已收录', '參考庫已收錄', 'In reference bank')
-                          : localize(t, '库外模型（仅供参考）', '庫外模型（僅供參考）', 'Not in bank')}
-                      </span>
-                    </div>
-                  );
-                })()}
-                {sourceMode === 'magpie' && !allAccounts && (boot?.groups?.length ?? 0) > 0 && (
+                {!isExternal && chosenModel && bankHasModel(boot?.bank?.models, chosenModel) === false && (
+                  <div className="model-bank-row">
+                    <span className="in-bank-badge no">
+                      {localize(t, '当前模型不在参考库内（仅供参考）', '目前模型不在參考庫內（僅供參考）', 'Model not in reference bank (advisory only)')}
+                    </span>
+                  </div>
+                )}
+                {!isExternal && !allAccounts && (boot?.groups?.length ?? 0) > 0 && (
                   <div className="route-group-bar">
                     <div className="catalog-field">
                       <span>{localize(t, '拆解 Magpie 路由组', '拆解 Magpie 路由組', 'Expand Magpie routing group')}</span>
@@ -2067,20 +1920,7 @@ function App() {
                     </button>
                   </div>
                 )}
-                <MethodPicker
-                  locale={t.locale}
-                  method={config.method}
-                  onChange={(method) =>
-                    setConfig({
-                      ...selectMethod(config, method),
-                      sampleParallel: integerInRange(config.sampleParallel, 1, 3)
-                        ? config.sampleParallel
-                        : defaultSettings.sampleParallel,
-                    })
-                  }
-                />
-                <StrategyOptions settings={config} change={setConfig} locale={t.locale} />
-                {!allAccounts && selected.length > 0 && (
+                {!isExternal && !allAccounts && selected.length > 0 && (
                   <div
                     className="monitor-selected"
                     role="group"
@@ -2111,17 +1951,31 @@ function App() {
                     })}
                   </div>
                 )}
-                <details className="config-panel">
-                  <summary>
-                    {localize(t, '高级设置', '進階設定', 'Advanced settings')}
-                    {!configValid || headerConfig.error ? (
-                      <span className="settings-error">
-                        {' '}
-                        · {localize(t, '设置有误', '設定有誤', 'Invalid settings')}
-                      </span>
-                    ) : null}
-                  </summary>
-                  {!allAccounts && (
+              </div>
+              <div className="studio-row">
+                <div className="studio-section-label">
+                  {localize(t, '检测方式', '檢測方式', 'Test method')}
+                </div>
+                <MethodPicker
+                  locale={t.locale}
+                  method={config.method}
+                  fingerprintRounds={config.fingerprintRounds}
+                  onFingerprintRoundsChange={(rounds) =>
+                    setConfig((c) => ({ ...c, fingerprintRounds: rounds }))
+                  }
+                  onChange={(method) =>
+                    setConfig({
+                      ...selectMethod(config, method),
+                      sampleParallel: integerInRange(config.sampleParallel, 1, 3)
+                        ? config.sampleParallel
+                        : defaultSettings.sampleParallel,
+                    })
+                  }
+                />
+              </div>
+              {showManualAdvanced && (
+                <div className="studio-row studio-adv-drawer">
+                  {!isExternal && !allAccounts && (
                     <div className="policy-grid">
                       <EffortField
                         value={effort}
@@ -2132,258 +1986,53 @@ function App() {
                     </div>
                   )}
                   <SamplingOptions settings={config} locale={t.locale} onChange={setConfig} />
-                  <div className="advanced" id="run-advanced">
+                  <div className="three-col">
                     <label>
-                      {localize(t, '客户端标识预设', '用戶端識別預設', 'Client identity preset')}
-                      <AppMenu
-                        label={localize(t, '请求头预设', '請求標頭預設', 'Request header preset')}
-                        value={headerPresetId}
-                        disabled={starting}
-                        options={[
-                          { value: '', label: localize(t, '自定义', '自訂', 'Custom') },
-                          ...headerPresets.map((preset) => ({
-                            value: preset.id,
-                            label: preset.name,
-                          })),
-                        ]}
-                        onChange={(id) => {
-                          setHeaderPresetId(id);
-                          const preset = headerPresets.find((candidate) => candidate.id === id);
-                          if (preset) setHeaderText(presetHeaderText(preset));
-                        }}
+                      {t.targetParallel}
+                      <input
+                        type="number"
+                        min="1"
+                        max="3"
+                        aria-invalid={!integerInRange(config.targetParallel, 1, 3)}
+                        value={Number.isNaN(config.targetParallel) ? '' : config.targetParallel}
+                        onChange={(e) => setField('targetParallel', e.target.value)}
                       />
                     </label>
-                    <p className="muted-line">
-                      {headerPreset && `${headerPreset.name} ${headerPreset.version} · `}
-                      {localize(
-                        t,
-                        '选择预设会替换下方内容，填入后仍可编辑。预设只设置客户端标识，不改变 API 协议。',
-                        '選擇預設會取代下方內容，填入後仍可編輯。預設只設定用戶端識別，不變更 API 協定。',
-                        'Selecting a preset replaces the text below; you can then edit it. Presets set client identity, not the API protocol.',
-                      )}
-                    </p>
-                    {headerPreset?.scope === 'openai' && (
-                      <p className="muted-line">
-                        {localize(
-                          t,
-                          '此预设来自 OpenCode 的 OpenAI 连接；User-Agent 使用产品与版本前缀。',
-                          '此預設來自 OpenCode 的 OpenAI 連線；User-Agent 使用產品與版本前綴。',
-                          'This preset is from OpenCode’s OpenAI integration; its User-Agent uses the product/version prefix.',
-                        )}
-                      </p>
-                    )}
-                    {headerPreset?.scope === 'openrouter' && (
-                      <p className="muted-line">
-                        {localize(
-                          t,
-                          '此预设来自该客户端的 OpenRouter 连接。',
-                          '此預設來自該用戶端的 OpenRouter 連線。',
-                          'This preset comes from the client’s OpenRouter integration.',
-                        )}
-                      </p>
-                    )}
-                    {headerPreset?.scope === 'cline' && (
-                      <p className="muted-line">
-                        {localize(
-                          t,
-                          '此预设来自 Cline 自营 API 连接，不是其直连 OpenRouter 的默认请求头。',
-                          '此預設來自 Cline 自營 API 連線，不是其直連 OpenRouter 的預設標頭。',
-                          'This preset is from Cline’s first-party API, not its direct OpenRouter connection.',
-                        )}
-                      </p>
-                    )}
-                    <label htmlFor="request-headers">
-                      {localize(t, '自定义请求头', '自訂請求標頭', 'Custom request headers')}
-                      <textarea
-                        id="request-headers"
-                        rows={3}
-                        disabled={starting}
-                        spellCheck={false}
-                        autoComplete="off"
-                        placeholder={'User-Agent: my-client/1.0\nX-Client-Name: fingerprint'}
-                        value={headerText}
-                        aria-invalid={!!headerConfig.error}
-                        aria-describedby="request-headers-help request-headers-error"
-                        onChange={(event) => {
-                          setHeaderText(event.target.value);
-                          setHeaderPresetId('');
-                        }}
+                    <label>
+                      {localize(t, '账号间隔（秒）', '帳號間隔（秒）', 'Account pause (s)')}
+                      <input
+                        type="number"
+                        min="0"
+                        max="60"
+                        aria-invalid={
+                          !integerInRange(
+                            config.paceSeconds ?? defaultSettings.paceSeconds ?? 3,
+                            0,
+                            60,
+                          )
+                        }
+                        value={
+                          Number.isNaN(config.paceSeconds)
+                            ? ''
+                            : (config.paceSeconds ?? defaultSettings.paceSeconds ?? 3)
+                        }
+                        onChange={(e) => setField('paceSeconds', e.target.value)}
                       />
                     </label>
-                    <p className="muted-line" id="request-headers-help">
-                      {localize(
-                        t,
-                        '每行一个 Name: value，仅用于本批采样。请求头的值不写入历史或导出；认证与路由沿用 Magpie 配置。',
-                        '每行一個 Name: value，僅用於本批取樣。標頭值不寫入歷史或匯出；驗證與路由沿用 Magpie 設定。',
-                        'One Name: value per line, for this batch only. Values are not saved in history or exports; Magpie manages authentication and routing.',
-                      )}
-                    </p>
-                    <p className="muted-line">
-                      {localize(
-                        t,
-                        '普通 API 供应商通常会转发 User-Agent；其他头名需加入该供应商的 passHeaders 列表。订阅账号可能使用固定请求头。',
-                        '一般 API 供應商通常會轉送 User-Agent；其他標頭名稱需加入該供應商的 passHeaders 清單。訂閱帳號可能使用固定標頭。',
-                        'API providers normally forward User-Agent. Add other header names to the provider’s passHeaders list. Subscription accounts may use fixed headers.',
-                      )}
-                      {!headerConfig.error && Object.keys(headerConfig.headers).length > 0 && (
-                        <code className="header-forwarding-names">
-                          passHeaders: {Object.keys(headerConfig.headers).join(', ')}
-                        </code>
-                      )}
-                    </p>
-                    {headerConfig.error && (
-                      <p className="muted-line" id="request-headers-error" role="alert">
-                        {headerConfig.error}
-                      </p>
-                    )}
-                    <div className="three-col">
-                      <label>
-                        {t.targetParallel}
-                        <input
-                          type="number"
-                          min="1"
-                          max="3"
-                          aria-invalid={!integerInRange(config.targetParallel, 1, 3)}
-                          value={Number.isNaN(config.targetParallel) ? '' : config.targetParallel}
-                          onChange={(e) => setField('targetParallel', e.target.value)}
-                        />
-                      </label>
-                      {requestsPerTarget(config.method) > 1 && (
-                        <label>
-                          {t.sampleParallel}
-                          <input
-                            type="number"
-                            min="1"
-                            max="3"
-                            aria-invalid={!integerInRange(config.sampleParallel, 1, 3)}
-                            value={Number.isNaN(config.sampleParallel) ? '' : config.sampleParallel}
-                            onChange={(e) => setField('sampleParallel', e.target.value)}
-                          />
-                        </label>
-                      )}
-                      <label>
-                        {localize(t, '账号间隔（秒）', '帳號間隔（秒）', 'Account pause (s)')}
-                        <input
-                          type="number"
-                          min="0"
-                          max="60"
-                          aria-invalid={
-                            !integerInRange(
-                              config.paceSeconds ?? defaultSettings.paceSeconds ?? 3,
-                              0,
-                              60,
-                            )
-                          }
-                          value={
-                            Number.isNaN(config.paceSeconds)
-                              ? ''
-                              : (config.paceSeconds ?? defaultSettings.paceSeconds ?? 3)
-                          }
-                          onChange={(e) => setField('paceSeconds', e.target.value)}
-                        />
-                      </label>
-                      <label>
-                        {t.deadline}
-                        <input
-                          type="number"
-                          min="10"
-                          max="900"
-                          aria-invalid={!integerInRange(config.deadlineSeconds, 10, 900)}
-                          value={Number.isNaN(config.deadlineSeconds) ? '' : config.deadlineSeconds}
-                          onChange={(e) => setField('deadlineSeconds', e.target.value)}
-                        />
-                      </label>
-                    </div>
-                    {!configValid && (
-                      <p className="muted-line" role="alert">
-                        {localize(
-                          t,
-                          '并行数须为 1–3 的整数，账号间隔须为 0–60 秒，超时须为 10–900 的整数秒。',
-                          '並行數須為 1–3 的整數，帳號間隔須為 0–60 秒，逾時須為 10–900 的整數秒。',
-                          'Parallelism must be 1–3, pause 0–60s, deadline 10–900s.',
-                        )}
-                      </p>
-                    )}
-                  </div>
-                </details>
-                {headerText.trim() && (
-                  <small className="muted-line">
-                    {localize(
-                      t,
-                      '临时请求头仅用于手动检测。',
-                      '臨時請求標頭僅用於手動檢測。',
-                      'Temporary headers apply to manual tests only.',
-                    )}
-                  </small>
-                )}
-                <div className="monitor-submit">
-                  <span aria-live="polite">
-                    {localize(
-                      t,
-                      `预计发送 ${sourceMode === 'external' ? requestRange(config, extValid ? extModelList.length : 0) : estimate} 次请求`,
-                      `預計傳送 ${sourceMode === 'external' ? requestRange(config, extValid ? extModelList.length : 0) : estimate} 次請求`,
-                      `${sourceMode === 'external' ? requestRange(config, extValid ? extModelList.length : 0) : estimate} estimated requests`,
-                    )}
-                  </span>
-                  <div className="monitor-actions">
-                    {sourceMode === 'magpie' && allAccounts && (
-                      <button
-                        className="secondary-button"
-                        type="button"
-                        disabled={!targetCount || !configValid || monitorRunning || starting}
-                        aria-expanded={converting}
-                        onClick={() => setConverting((v) => !v)}
-                      >
-                        <Timer size={16} />
-                        {tr('转为定时计划', '轉為定時計畫', 'Schedule')}
-                      </button>
-                    )}
-                    {sourceMode === 'external' ? (
-                      <button
-                        className="primary-button"
-                        type="button"
-                        disabled={!extValid || !configValid || !!headerConfig.error || baseBusy}
-                        onClick={() => void startExternal()}
-                      >
-                        {t.start}
-                      </button>
-                    ) : (
-                      <button
-                        className="primary-button"
-                        type="button"
-                        disabled={!targetCount || !configValid || !!headerConfig.error || quickBusy}
-                        onClick={() => void start()}
-                      >
-                        {allAccounts
-                          ? tr('一键检测全部账号', '一鍵檢測全部帳號', 'Test all accounts')
-                          : t.start}
-                      </button>
-                    )}
+                    <label>
+                      {t.deadline}
+                      <input
+                        type="number"
+                        min="10"
+                        max="900"
+                        aria-invalid={!integerInRange(config.deadlineSeconds, 10, 900)}
+                        value={Number.isNaN(config.deadlineSeconds) ? '' : config.deadlineSeconds}
+                        onChange={(e) => setField('deadlineSeconds', e.target.value)}
+                      />
+                    </label>
                   </div>
                 </div>
-                {allAccounts && converting && chosenModel && (
-                  <ConvertPlan
-                    key={chosenModel}
-                    locale={t.locale}
-                    monitor={monitor}
-                    model={modelNames.get(chosenModel) ?? chosenModel}
-                    provider={provider}
-                    accounts={targetCount}
-                    settings={settings}
-                    disabled={monitorRunning || starting || !configValid || !targetCount}
-                    onCancel={() => setConverting(false)}
-                    onSave={async (minutes) => {
-                      await changeMonitor({
-                        action: 'convert',
-                        models: [chosenModel],
-                        intervalMinutes: minutes,
-                        settings,
-                        base: monitor?.savedAt ?? 0,
-                      });
-                    }}
-                  />
-                )}
-              </div>
+              )}
             </section>
             {job && job.preset?.id !== ACCOUNT_MONITOR_ID && (
               <div id="current-results">
@@ -2423,6 +2072,212 @@ function App() {
           </div>
         ) : null}
       </main>
+      {progressOpen && (
+        <div
+          className="fp-drawer-backdrop"
+          role="presentation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setProgressOpen(false);
+          }}
+        >
+          <aside
+            className="fp-drawer-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label={titles.progress}
+          >
+            <header className="fp-drawer-head">
+              <div className="fp-drawer-title">
+                {activeJob || monitorRunning ? (
+                  <span className="tab-live-dot" aria-hidden="true" />
+                ) : (
+                  <Pulse size={16} weight="bold" aria-hidden="true" />
+                )}
+                <h2>{titles.progress}</h2>
+              </div>
+              <div className="fp-drawer-actions">
+                <button
+                  type="button"
+                  className="ghost-button"
+                  onClick={() => {
+                    setProgressOpen(false);
+                    setSection('history');
+                  }}
+                >
+                  {localize(t, '检测历史', '檢測歷史', 'History')}
+                </button>
+                <button
+                  type="button"
+                  className="icon icon-button"
+                  aria-label={localize(t, '关闭进度抽屉', '關閉進度抽屜', 'Close progress drawer')}
+                  onClick={() => setProgressOpen(false)}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            </header>
+            <div className="fp-drawer-body">
+              {(() => {
+                const current =
+                  (progressJobId ? history.find((j) => j.id === progressJobId) : undefined) ??
+                  activeJob ??
+                  job ??
+                  history[0];
+                const recent = history.slice(0, 6);
+                return (
+                  <div className="progress-page">
+                    {recent.length > 1 && (
+                      <div className="progress-switcher" role="tablist" aria-label={titles.progress}>
+                        {recent.map((item) => {
+                          const running = !terminal(item.state);
+                          const doneCount = item.results.filter((r) => terminal(r.state)).length;
+                          const selectedItem = current?.id === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              className={
+                                'progress-pill' +
+                                (selectedItem ? ' on' : '') +
+                                (running ? ' is-live' : '')
+                              }
+                              onClick={() => {
+                                setProgressJobId(item.id);
+                                setExpanded(item.results[0]?.id || null);
+                              }}
+                            >
+                              <span className={'progress-dot ' + item.state} aria-hidden="true" />
+                              <span>{methodLabel(item.config.method, t.locale)}</span>
+                              <small>
+                                {doneCount}/{item.results.length}
+                              </small>
+                              <small>
+                                {new Date(item.createdAt).toLocaleTimeString(t.locale, {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                  hour12: false,
+                                })}
+                              </small>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {current ? (
+                      <div id="current-results">
+                        <JobView
+                          key={current.id}
+                          job={current}
+                          bankModels={boot?.bank?.models}
+                          t={t}
+                          expanded={expanded}
+                          setExpanded={setExpanded}
+                          onCancel={() => cancel(current.id)}
+                          onDownload={(redact) => download(current.id, redact)}
+                          onProtect={(next) => toggleProtect(current.id, next)}
+                          onRerun={
+                            !current.config.headerNames?.length
+                              ? current.external
+                                ? extKey.trim()
+                                  ? () =>
+                                      void startExternal({
+                                        baseUrl: current.external!.baseUrl,
+                                        model: current.external!.model,
+                                        api: current.config.api,
+                                      })
+                                  : undefined
+                                : () =>
+                                    void quickTest(
+                                      current.config.targets,
+                                      current.config.method ?? 'fingerprint',
+                                      current.config,
+                                    )
+                              : undefined
+                          }
+                          onRedraw={(rid, idx) => redrawSample(current.id, rid, idx)}
+                          onVerdict={(id, status) => changeVerdict(current.id, id, status)}
+                        />
+                      </div>
+                    ) : (
+                      <section className="panel progress-empty">
+                        <h3>{localize(t, '暂无检测任务', '暫無檢測任務', 'No active runs')}</h3>
+                        <p className="muted-line">
+                          {localize(
+                            t,
+                            '从总览卡片点击「检测」或在单测页发起任务后，这里会实时展示流式采样进度与逐条结论。',
+                            '從總覽卡片點擊「檢測」或在單測頁發起任務後，這裡會即時展示串流取樣進度與逐條結論。',
+                            'Start a run from Overview cards or Test / Relay to watch live sampling progress here.',
+                          )}
+                        </p>
+                        <div className="lab-flex">
+                          <button
+                            type="button"
+                            className="primary-button"
+                            onClick={() => {
+                              setProgressOpen(false);
+                              setSection('accounts');
+                            }}
+                          >
+                            {localize(t, '返回总览', '返回總覽', 'Back to Overview')}
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-button"
+                            onClick={() => {
+                              setProgressOpen(false);
+                              setSection('manual');
+                            }}
+                          >
+                            {localize(t, '去手动检测', '去手動檢測', 'Open Manual Test')}
+                          </button>
+                        </div>
+                      </section>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+          </aside>
+        </div>
+      )}
+      {aboutOpen && (
+        <div
+          className="fp-modal-backdrop"
+          role="presentation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setAboutOpen(false);
+          }}
+        >
+          <section
+            className="fp-modal-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label={titles.about}
+          >
+            <header className="fp-modal-head">
+              <h2>{titles.about}</h2>
+              <button
+                type="button"
+                className="icon icon-button"
+                aria-label={localize(t, '关闭', '關閉', 'Close')}
+                onClick={() => setAboutOpen(false)}
+              >
+                <X size={15} />
+              </button>
+            </header>
+            <div className="fp-modal-body">
+              <About
+                t={t}
+                version={boot?.version ?? buildVersion}
+                boot={boot}
+                checkingBank={checkingBank}
+                starting={starting}
+                onCheckBank={() => void checkBank(true)}
+              />
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
@@ -2483,14 +2338,16 @@ function JobView({
   const exported = redactExport ? redactJobForExport(job) : job;
   const json = JSON.stringify({ schema: 'magpie-fingerprint/v1', ...exported }, null, 2);
   const copy = async () => {
-    try {
-      if (!navigator.clipboard) throw new Error('Clipboard unavailable');
-      await navigator.clipboard.writeText(json);
+    if (await copyText(json)) {
       setCopied(true);
-    } catch {
-      exportArea.current?.focus();
-      exportArea.current?.select();
+      return;
+    }
+    exportArea.current?.focus();
+    exportArea.current?.select();
+    try {
       setCopied(document.execCommand('copy'));
+    } catch {
+      setCopied(false);
     }
   };
   return (
@@ -2857,7 +2714,7 @@ function ResultRow({
           {r.skip && !r.verdict?.override ? (
             localize(t, '已跳过', '已略過', 'Skipped')
           ) : r.verdict ? (
-            <VerdictBadge verdict={r.verdict} locale={t.locale} method={r.probeMethod} />
+            <VerdictBadge verdict={r.verdict} locale={t.locale} method={r.strategy ?? r.probeMethod} />
           ) : (
             localize(t, '证据，不是证明', '證據，不是證明', 'Evidence, not proof')
           )}
@@ -2933,11 +2790,10 @@ function ResultRow({
                   className="ghost-button copy-summary-btn"
                   onClick={async () => {
                     const text = buildSummaryText(job, r, conclusion, t.locale);
-                    try {
-                      await navigator.clipboard.writeText(text);
+                    if (await copyText(text)) {
                       setSummaryCopied(true);
                       setTimeout(() => setSummaryCopied(false), 1800);
-                    } catch {}
+                    }
                   }}
                 >
                   {summaryCopied ? <Check size={14} /> : <Clipboard size={14} />}
@@ -3148,6 +3004,7 @@ function History({
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const [pending, setPending] = useState<'backup' | 'restore'>();
+  const [confirmRetention, setConfirmRetention] = useState(false);
   const [more, setMore] = useState(false);
   const [days, setDays] = useState(retentionDays);
   const [date, setDate] = useState(''),
@@ -3207,93 +3064,141 @@ function History({
   };
   const [expanded, setExpanded] = useState<string | null>(null);
   return (
-    <div className="history-page">
-      <div className="history-tools">
-        <div className="view-heading">
-          <h2>{localize(t, '检测记录', '檢測紀錄', 'Detection records')}</h2>
-          <p>
-            {localize(
-              t,
-              `本地保存了 ${history.length} 次检测`,
-              `本機儲存了 ${history.length} 次檢測`,
-              `${history.length} runs saved locally`,
-            )}
-          </p>
+    <div className="history-page pool-canvas">
+      <div className="lab-filters pool-toolbar">
+        <div className="pool-toolbar-left">
+          <label className="pool-search">
+            <MagnifyingGlass size={13} />
+            <input
+              type="search"
+              placeholder={tr('搜索账号或模型…', '搜尋帳號或模型…', 'Search accounts or models…')}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </label>
+          <div className="history-pills" role="group" aria-label={tr('状态筛选', '狀態篩選', 'Filter')}>
+            {(
+              [
+                ['', tr('全部', '全部', 'All')],
+                ['normal', tr('正常', '正常', 'Normal')],
+                ['degraded', tr('降智', '降智', 'Degraded')],
+                ['failed', tr('失败', '失敗', 'Failed')],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val || 'all'}
+                type="button"
+                aria-pressed={outcome === val}
+                onClick={() => setOutcome(val)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
-        <button
-          className="secondary-button"
-          aria-expanded={more}
-          onClick={() => {
-            setMore(!more);
-            setPending(undefined);
-          }}
-        >
-          {tr('更多操作', '更多操作', 'More actions')} ⋯
-        </button>
+        <div className="toolbar-actions pool-toolbar-right">
+          <span className="lab-meta">
+            {filtered.length === history.length
+              ? tr(`共 ${history.length} 条`, `共 ${history.length} 條`, `${history.length} runs`)
+              : `${filtered.length} / ${history.length}`}
+          </span>
+          <button
+            type="button"
+            className={'secondary-button' + (more ? ' is-on' : '')}
+            aria-expanded={more}
+            onClick={() => {
+              setMore(!more);
+              setPending(undefined);
+              setConfirmRetention(false);
+            }}
+          >
+            {tr('管理', '管理', 'Manage')} ⋯
+          </button>
+        </div>
       </div>
       {more && (
         <div className="local-backup list">
           <div className="retention-actions lab-flex">
             <label>
-              {tr(
-                '历史保留天数（0 不清理）',
-                '歷史保留天數（0 不清理）',
-                'Keep days (0 disables cleanup)',
-              )}
+              {tr('保留天数（0 不清理）', '保留天數（0 不清理）', 'Keep days (0 off)')}
               <input
                 type="number"
                 min="0"
                 max="3650"
                 value={days}
-                onChange={(e) => setDays(Number(e.target.value))}
+                onChange={(e) => {
+                  setDays(Number(e.target.value));
+                  setConfirmRetention(false);
+                }}
               />
             </label>
-            <button
-              className="secondary-button"
-              disabled={
-                days === retentionDays ||
-                saving ||
-                clearingHistory ||
-                !Number.isInteger(days) ||
-                days < 0 ||
-                days > 3650
-              }
-              onClick={async () => {
-                if (
-                  days &&
-                  !window.confirm(
-                    tr(
-                      '保存后会清理超过保留天数的历史记录，建议先备份。确认启用？',
-                      '儲存後會清理超期歷史，建議先備份。確認啟用？',
-                      'Remove expired history on save and future runs? Back up first.',
-                    ),
-                  )
-                )
-                  return;
-                setSaving(true);
-                try {
-                  await api('api/retention', { method: 'POST', body: JSON.stringify({ days }) });
-                  await onRestore();
-                  setMessage(tr('已保存', '已儲存', 'Saved'));
-                } catch (e) {
-                  setMessage(String(e));
-                } finally {
-                  setSaving(false);
+            {confirmRetention ? (
+              <>
+                <span className="lab-meta">
+                  {tr('将清理超期历史？', '將清理超期歷史？', 'Prune expired runs?')}
+                </span>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  disabled={saving}
+                  onClick={() => setConfirmRetention(false)}
+                >
+                  {tr('取消', '取消', 'Cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={saving || clearingHistory}
+                  onClick={async () => {
+                    setSaving(true);
+                    try {
+                      await api('api/retention', { method: 'POST', body: JSON.stringify({ days }) });
+                      await onRestore();
+                      setMessage(tr('已保存', '已儲存', 'Saved'));
+                      setConfirmRetention(false);
+                    } catch (e) {
+                      setMessage(String(e));
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                >
+                  {tr('确认保存', '確認儲存', 'Confirm')}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={
+                  days === retentionDays ||
+                  saving ||
+                  clearingHistory ||
+                  !Number.isInteger(days) ||
+                  days < 0 ||
+                  days > 3650
                 }
-              }}
-            >
-              {tr('保存保留策略', '保存保留策略', 'Save retention')}
-            </button>
-          </div>
-          <strong>{tr('本地备份与恢复', '本機備份與還原', 'Backup & restore')}</strong>{' '}
-          <p className="muted-line">
-            {localize(
-              t,
-              '备份含账号信息、检测记录、人工标记和已保存计划。新备份会覆盖上一份，清空记录不删除备份。恢复时只补回缺失的记录，备份中的计划将替换当前计划并暂停。',
-              '備份含帳號資訊、檢測紀錄、人工標記和已儲存計畫。新備份會覆蓋上一份，清空紀錄不刪除備份。還原時只補回缺失的紀錄，備份中的計畫將取代目前計畫並暫停。',
-              'Includes account details, history, labels and saved schedule. Replaces the previous backup. Clearing history keeps this copy. Restore adds missing records and replaces the schedule with a paused copy if present.',
+                onClick={async () => {
+                  if (days > 0) {
+                    setConfirmRetention(true);
+                    return;
+                  }
+                  setSaving(true);
+                  try {
+                    await api('api/retention', { method: 'POST', body: JSON.stringify({ days }) });
+                    await onRestore();
+                    setMessage(tr('已保存', '已儲存', 'Saved'));
+                  } catch (e) {
+                    setMessage(String(e));
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+              >
+                {tr('保存', '儲存', 'Save')}
+              </button>
             )}
-          </p>
+          </div>
           <div className="monitor-actions">
             {pending ? (
               <>
@@ -3317,10 +3222,10 @@ function History({
             ) : (
               <>
                 <button className="secondary-button" onClick={() => setPending('backup')}>
-                  {localize(t, '备份到本机', '備份到本機', 'Back up locally')}
+                  {localize(t, '备份到本地', '備份到本機', 'Backup')}
                 </button>
                 <button className="secondary-button" onClick={() => setPending('restore')}>
-                  {localize(t, '恢复上次备份', '還原上次備份', 'Restore last backup')}
+                  {localize(t, '恢复备份', '還原備份', 'Restore')}
                 </button>
               </>
             )}
@@ -3329,11 +3234,8 @@ function History({
                 className="danger-button"
                 disabled={
                   clearingHistory ||
-                  !!date ||
                   !!query ||
-                  !!source ||
                   !!outcome ||
-                  !!testMethod ||
                   !history.length ||
                   history.some((job) => !terminal(job.state))
                 }
@@ -3344,9 +3246,7 @@ function History({
                 }}
               >
                 <Trash size={15} />
-                {date || query || source || outcome || testMethod
-                  ? tr('重置筛选后可清空', '重設篩選後可清空', 'Reset filters to clear')
-                  : localize(t, '清空记录', '清空紀錄', 'Clear history')}
+                {localize(t, '清空记录', '清空紀錄', 'Clear history')}
               </button>
             )}
             <span role="status" className="lab-meta">
@@ -3355,208 +3255,147 @@ function History({
           </div>
         </div>
       )}
-      <div className="history-filters">
-        <input
-          type="date"
-          aria-label={tr('检测日期', '檢測日期', 'Date')}
-          value={date}
-          onChange={(e) => setDate(e.target.value)}
-        />
-        <AppMenu
-          label={tr('供应商', '供應商', 'Provider')}
-          value={source}
-          onChange={setSource}
-          options={[
-            { value: '', label: tr('全部供应商', '全部供應商', 'All providers') },
-            ...sources.map((value) => ({ value, label: value })),
-          ]}
-        />
-        <AppMenu
-          label={tr('检测方式', '檢測方式', 'Test method')}
-          value={testMethod}
-          onChange={setTestMethod}
-          options={[
-            { value: '', label: tr('全部方式', '全部方式', 'All methods') },
-            ...[...new Set(history.map((j) => j.config.method ?? 'fingerprint'))].map((value) => ({
-              value,
-              label: methodLabel(value, t.locale),
-            })),
-          ]}
-        />
-        <input
-          type="search"
-          placeholder={tr('搜索账号或模型', '搜尋帳號或模型', 'Account or model')}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <AppMenu
-          label={tr('单轮状态', '單輪狀態', 'Verdict')}
-          value={outcome}
-          onChange={setOutcome}
-          options={[
-            { value: '', label: tr('全部状态', '全部狀態', 'All states') },
-            { value: 'normal', label: tr('正常', '正常', 'Normal') },
-            { value: 'degraded', label: tr('疑似降智', '疑似降智', 'Suspected') },
-            { value: 'failed', label: tr('检测失败', '檢測失敗', 'Failed') },
-            ...(['passed', 'missed', 'visual'] as const)
-              .filter((kind) =>
-                history.some((j) => j.results.some((r) => r.verdict?.probe === kind)),
-              )
-              .map((value) => ({ value, label: signals(t.locale)[value] })),
-            ...failureKinds
-              .filter((kind) =>
-                history.some((job) =>
-                  job.results.some((r) => r.verdict?.failure === kind && !r.verdict.override),
-                ),
-              )
-              .map((value) => ({ value, label: failureLabels(t.locale)[value] })),
-            { value: 'pending', label: tr('待确认', '待確認', 'Inconclusive') },
-          ]}
-        />
-        {(date || source || query || outcome || testMethod) && (
-          <button
-            className="text"
-            onClick={() => {
-              setDate('');
-              setSource('');
-              setQuery('');
-              setOutcome('');
-              setTestMethod('');
-            }}
-          >
-            {tr('重置', '重設', 'Reset')}
-          </button>
-        )}
-      </div>
-      {!!filtered.length && (
-        <>
-          <Comparison jobs={filtered} locale={t.locale} />
-          <UsageReport jobs={filtered} locale={t.locale} />
-        </>
-      )}
       <div className="list history-list">
         {filtered.length ? (
-          filtered.map((j) => (
-            <div className="history-item" key={j.id}>
-              <div className="history-row">
-                <button
-                  aria-expanded={open === j.id}
-                  aria-controls={`history-${j.id}`}
-                  onClick={() => {
-                    setOpen(open === j.id ? null : j.id);
-                    setExpanded(j.results.find(matchesTarget)?.id ?? null);
-                  }}
-                >
-                  <span className={`history-state ${j.state}`} />
-                  <span>
-                    <strong>
-                      {j.batch
-                        ? tr('全部账号', '全部帳號', 'All accounts') +
-                          (j.batch.total > 1 ? ' · ' + j.batch.index + '/' + j.batch.total : '')
-                        : j.targeted
-                          ? tr('复测', '複測', 'Retest')
-                          : j.preset
-                            ? tr('自动检测', '自動檢測', 'Automatic')
-                            : tr('手动检测', '手動檢測', 'Manual')}{' '}
-                      · {methodLabel(j.config.method, t.locale)} ·{' '}
-                      {new Date(j.createdAt).toLocaleString(t.locale)}
-                    </strong>
-                    <small>{[...new Set(j.results.map((r) => r.target.model))].join(' / ')}</small>
-                    <small>
-                      {
-                        new Set(
-                          j.results
-                            .filter((r) => r.target.account)
-                            .map((r) =>
-                              JSON.stringify([r.target.model.split('/')[0], r.target.account]),
-                            ),
-                        ).size
-                      }{' '}
-                      {tr('个账号', '個帳號', 'accounts')} · {tr('实际', '實際', 'Actual')}{' '}
-                      {j.results.reduce((sum, r) => sum + sent(r), 0)}{' '}
-                      {tr('次请求', '次請求', 'requests')} · {tr('异常', '異常', 'Issues')}{' '}
-                      {
-                        j.results.filter((r) =>
-                          ['failed', 'degraded', 'missed'].includes(
-                            r.verdict?.override?.status ??
-                              r.verdict?.probe ??
-                              r.verdict?.automatic ??
-                              r.state,
-                          ),
-                        ).length
-                      }{' '}
-                      · {tr('状态变化', '狀態變化', 'Changes')} {j.changes?.length ?? '—'}
-                    </small>
-                  </span>
-                  <CaretDown
-                    className={open === j.id ? 'history-caret open' : 'history-caret'}
-                    size={15}
-                  />
-                </button>
-                <span className={`status ${j.state}`}>
-                  {j.demo ? t.demo : stateLabel(t, j.state)}
-                </span>
-                <button
-                  className="icon icon-button danger-icon"
-                  title={localize(t, '删除', '刪除', 'Delete')}
-                  aria-label={`${localize(t, '删除检测记录', '刪除檢測紀錄', 'Delete run')} ${j.id.slice(0, 8)}`}
-                  onClick={() => {
-                    if (open === j.id) setOpen(null);
-                    onDelete(j.id);
-                  }}
-                >
-                  <Trash size={17} />
-                </button>
-              </div>
-              {open === j.id && (
-                <div className="history-detail" id={`history-${j.id}`}>
-                  {j.results.some((r) => r.state === 'failed') && (
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      disabled={
-                        clearingHistory ||
-                        !!j.config.headerNames?.length ||
-                        history.some((h) => !terminal(h.state))
-                      }
-                      onClick={() =>
-                        onRetry(
-                          j,
-                          j.results.filter((r) => r.state === 'failed').map((r) => r.target),
-                        )
+          filtered.map((j) => {
+            const issueCount = j.results.filter((r) =>
+              ['failed', 'degraded', 'missed'].includes(
+                r.verdict?.override?.status ??
+                  r.verdict?.probe ??
+                  r.verdict?.automatic ??
+                  r.state,
+              ),
+            ).length;
+            const dotTone =
+              j.state === 'completed' && issueCount > 0 ? 'warn' : j.state;
+            const toggleRow = () => {
+              setOpen(open === j.id ? null : j.id);
+              setExpanded(j.results.find(matchesTarget)?.id ?? null);
+            };
+            return (
+              <div className="history-item" key={j.id}>
+                <div className="history-row">
+                  <button
+                    aria-expanded={open === j.id}
+                    aria-controls={`history-${j.id}`}
+                    onClick={toggleRow}
+                  >
+                    <span className={`history-state ${dotTone}`} />
+                    <span className="history-main">
+                      <strong>
+                        {j.batch
+                          ? tr('全部账号', '全部帳號', 'All accounts') +
+                            (j.batch.total > 1 ? ' · ' + j.batch.index + '/' + j.batch.total : '')
+                          : j.targeted
+                            ? tr('复测', '複測', 'Retest')
+                            : j.preset
+                              ? tr('自动检测', '自動檢測', 'Automatic')
+                              : tr('手动检测', '手動檢測', 'Manual')}{' '}
+                        · {methodLabel(j.config.method, t.locale)} ·{' '}
+                        {new Date(j.createdAt).toLocaleString(t.locale)}
+                      </strong>
+                      <small>{[...new Set(j.results.map((r) => r.target.model))].join(' / ')}</small>
+                      <small>
+                        {
+                          new Set(
+                            j.results
+                              .filter((r) => r.target.account)
+                              .map((r) =>
+                                JSON.stringify([r.target.model.split('/')[0], r.target.account]),
+                              ),
+                          ).size
+                        }{' '}
+                        {tr('个账号', '個帳號', 'accounts')} · {tr('实际', '實際', 'Actual')}{' '}
+                        {j.results.reduce((sum, r) => sum + sent(r), 0)}{' '}
+                        {tr('次请求', '次請求', 'requests')} · {tr('异常', '異常', 'Issues')}{' '}
+                        {issueCount}
+                        {(j.changes?.length ?? 0) > 0
+                          ? ` · ${tr('状态变化', '狀態變化', 'Changes')} ${j.changes!.length}`
+                          : ''}
+                      </small>
+                    </span>
+                    <span
+                      className={
+                        'status history-badge ' +
+                        (j.demo ? 'demo' : j.state === 'completed' && issueCount > 0 ? 'warn' : j.state)
                       }
                     >
-                      {j.config.headerNames?.length
-                        ? tr(
-                            '需重新填写临时请求头',
-                            '需重新填寫臨時請求標頭',
-                            'Re-enter temporary headers',
-                          )
-                        : tr('仅重试失败账号', '僅重試失敗帳號', 'Retry failed only')}{' '}
-                      · {j.results.filter((r) => r.state === 'failed').length}
-                    </button>
-                  )}
-                  <JobView
-                    job={j}
-                    bankModels={bankModels}
-                    t={t}
-                    expanded={expanded}
-                    setExpanded={setExpanded}
-                    onCancel={() => onCancel(j.id)}
-                    onDownload={(redact) => onDownload(j.id, redact)}
-                    onProtect={onProtect ? (next) => onProtect(j.id, next) : undefined}
-                    onRerun={
-                      !j.external && !j.config.headerNames?.length
-                        ? () => onRetry(j, j.config.targets)
-                        : undefined
-                    }
-                    onRedraw={onRedraw ? (rid, idx) => onRedraw(j.id, rid, idx) : undefined}
-                    onVerdict={(id, status) => onVerdict(j.id, id, status)}
-                  />
+                      {j.demo ? t.demo : stateLabel(t, j.state)}
+                    </span>
+                  </button>
+                  <button
+                    className="icon icon-button danger-icon"
+                    title={localize(t, '删除', '刪除', 'Delete')}
+                    aria-label={`${localize(t, '删除检测记录', '刪除檢測紀錄', 'Delete run')} ${j.id.slice(0, 8)}`}
+                    onClick={() => {
+                      if (open === j.id) setOpen(null);
+                      onDelete(j.id);
+                    }}
+                  >
+                    <Trash size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon icon-button history-toggle-btn"
+                    aria-label={open === j.id ? tr('收起详情', '收合詳情', 'Collapse') : tr('展开详情', '展開詳情', 'Expand')}
+                    onClick={toggleRow}
+                  >
+                    <CaretDown
+                      className={open === j.id ? 'history-caret open' : 'history-caret'}
+                      size={14}
+                    />
+                  </button>
                 </div>
-              )}
-            </div>
-          ))
+                {open === j.id && (
+                  <div className="history-detail" id={`history-${j.id}`}>
+                    {j.results.some((r) => r.state === 'failed') && (
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        disabled={
+                          clearingHistory ||
+                          !!j.config.headerNames?.length ||
+                          history.some((h) => !terminal(h.state))
+                        }
+                        onClick={() =>
+                          onRetry(
+                            j,
+                            j.results.filter((r) => r.state === 'failed').map((r) => r.target),
+                          )
+                        }
+                      >
+                        {j.config.headerNames?.length
+                          ? tr(
+                              '需重新填写临时请求头',
+                              '需重新填寫臨時請求標頭',
+                              'Re-enter temporary headers',
+                            )
+                          : tr('仅重试失败账号', '僅重試失敗帳號', 'Retry failed only')}{' '}
+                        · {j.results.filter((r) => r.state === 'failed').length}
+                      </button>
+                    )}
+                    <JobView
+                      job={j}
+                      bankModels={bankModels}
+                      t={t}
+                      expanded={expanded}
+                      setExpanded={setExpanded}
+                      onCancel={() => onCancel(j.id)}
+                      onDownload={(redact) => onDownload(j.id, redact)}
+                      onProtect={onProtect ? (next) => onProtect(j.id, next) : undefined}
+                      onRerun={
+                        !j.external && !j.config.headerNames?.length
+                          ? () => onRetry(j, j.config.targets)
+                          : undefined
+                      }
+                      onRedraw={onRedraw ? (rid, idx) => onRedraw(j.id, rid, idx) : undefined}
+                      onVerdict={(id, status) => onVerdict(j.id, id, status)}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })
         ) : (
           <div className="empty-history">
             <ClockCounterClockwise size={32} />
@@ -3603,10 +3442,6 @@ function About({
       url: 'https://www.npmjs.com/package/magpie-model-fingerprint',
     },
     {
-      label: localize(t, '上游插件仓库', '上游外掛儲存庫', 'Upstream plugin'),
-      url: 'https://github.com/KaranocaVe/magpie-fingerprint',
-    },
-    {
       label: localize(t, '指纹检测引擎', '指紋檢測引擎', 'Fingerprint engine'),
       url: 'https://github.com/Ikaleio/lm-detector',
     },
@@ -3618,39 +3453,20 @@ function About({
   }, [copied]);
   const copy = async (url: string, index: number) => {
     setCopyFailed('');
-    try {
-      await navigator.clipboard.writeText(url);
+    if (await copyText(url)) {
       setCopied(url);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = url;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      let success = false;
-      try {
-        success = document.execCommand('copy');
-      } catch {
-        // Leave fallback selection below if execCommand fails.
-      }
-      document.body.removeChild(ta);
-      if (success) {
-        setCopied(url);
-      } else {
-        const address = document.getElementById(`about-address-${index}`);
-        const selection = window.getSelection();
-        if (address && selection) {
-          const range = document.createRange();
-          range.selectNodeContents(address);
-          selection.removeAllRanges();
-          selection.addRange(range);
-        }
-        setCopied('');
-        setCopyFailed(url);
-      }
+      return;
     }
+    const address = document.getElementById(`about-address-${index}`);
+    const selection = window.getSelection();
+    if (address && selection) {
+      const range = document.createRange();
+      range.selectNodeContents(address);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    setCopied('');
+    setCopyFailed(url);
   };
   const ready = !!boot?.gateway.reachable;
   const rules = [
@@ -3700,9 +3516,9 @@ function About({
             <p>
               {localize(
                 t,
-                '通过模型指纹、Ciallo 快测与推理测试识别账号降智，并自动维护本机 Codex 备注与排序。',
-                '透過模型指紋、Ciallo 快測與推理測試識別帳號降智，並自動維護本機 Codex 備註與排序。',
-                'Detect account degradation via model fingerprints, Ciallo probes, and reasoning checks with automatic Codex sync.',
+                '通过模型指纹、Ciallo / 叮咚鸡快测与防阉割专项评测识别降智与限流，并自动维护本机 Codex 备注、排序与隔离。',
+                '透過模型指紋、Ciallo / 叮咚雞快測與防閹割專項評測識別降智與限流，並自動維護本機 Codex 備註、排序與隔離。',
+                'Detect degradation and rate-limits via model fingerprints, Ciallo / Dingdong quick probes, and capability checks with automatic Codex sync.',
               )}
             </p>
           </div>

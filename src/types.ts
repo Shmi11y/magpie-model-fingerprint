@@ -118,6 +118,7 @@ export type VerdictStatus = 'normal' | 'degraded' | 'pending' | 'failed';
 export const singles = [
   'fingerprint',
   'ciallo',
+  'dingdong',
   'carwash',
   'ice',
   'liars',
@@ -134,7 +135,7 @@ export const singles = [
   'vision',
   'custom',
 ] as const;
-export const methods = ['smart', ...singles, 'combo'] as const;
+export const methods = ['smart', 'quick', ...singles, 'combo'] as const;
 export type SingleMethod = (typeof singles)[number];
 export interface CustomQuestion {
   prompt: string;
@@ -168,7 +169,7 @@ export const questionVersion = '13.1';
 export type TestMethod = (typeof methods)[number];
 export type ProbeMethod = Exclude<SingleMethod, 'fingerprint'>;
 export const requestsPerTarget = (method?: TestMethod) =>
-  !method || method === 'fingerprint' ? 3 : 1;
+  !method || method === 'fingerprint' ? 3 : method === 'quick' ? 2 : 1;
 export type ProbeOutcome = 'passed' | 'missed' | 'visual';
 export function requestRange(settings: RunSettings, n = 1) {
   if (!settings.method || settings.method === 'fingerprint') {
@@ -223,7 +224,7 @@ export interface AccountVerdict {
 export interface TargetResult {
   sampleLeaders?: (string | null)[];
   referenceFound?: boolean;
-  strategy?: 'smart' | 'combo';
+  strategy?: 'smart' | 'quick' | 'combo';
   steps?: Step[];
   grade?: Grade;
   skip?: Skip;

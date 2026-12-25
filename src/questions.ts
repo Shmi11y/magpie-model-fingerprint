@@ -129,7 +129,7 @@ export function gradeReply(
   const text = reply.trim();
   if (
     !text ||
-    ['ciallo', 'pelican', 'animation'].includes(method) ||
+    ['ciallo', 'dingdong', 'pelican', 'animation'].includes(method) ||
     (method === 'custom' && (!q || q.rule === 'manual'))
   )
     return;

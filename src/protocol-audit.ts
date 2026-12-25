@@ -111,7 +111,7 @@ export function auditProtocol(r: TargetResult): ProtocolAudit {
   const fakeStream = r.samples.some((s, i) => {
     if (s.state !== 'complete' && s.state !== 'truncated') return false;
     const p = provs[i];
-    if (!p || s.raw_text.length < 100) return false;
+    if (!p || (s.raw_text ?? s.text ?? '').length < 100) return false;
     const totalMs =
       p.sentAt && p.finishedAt && p.finishedAt >= p.sentAt ? p.finishedAt - p.sentAt : 0;
     const chunks = p.streamChunks ?? 0;

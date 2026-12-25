@@ -1,9 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { CaretDown } from '@phosphor-icons/react';
 
-export type AppMenuOption = { value: string; label: string; detail?: string };
+export type AppMenuOption = { value: string; label: string; detail?: string; group?: string };
 
 type AppMenuProps = {
   label: string;
@@ -59,8 +59,9 @@ export function AppMenu({
       const rect = button.current.getBoundingClientRect();
       const margin = 8;
       const gap = 4;
+      const hasRich = choices.some((o) => o.group || o.detail);
       const width = Math.min(
-        Math.max(rect.width, search ? 300 : 170),
+        Math.max(rect.width, search ? 300 : hasRich ? 268 : 180),
         Math.max(0, window.innerWidth - margin * 2),
       );
       const below = Math.max(0, window.innerHeight - rect.bottom - gap - margin);
@@ -193,9 +194,14 @@ export function AppMenu({
           }
         }}
       >
-        <span>
-          {choices.find((option) => option.value === value)?.label ?? placeholder ?? value}
-        </span>
+        {(() => {
+          const matched = choices.find((option) => option.value === value);
+          return (
+            <span className={!matched && placeholder ? 'is-placeholder' : undefined}>
+              {matched?.label ?? placeholder ?? value}
+            </span>
+          );
+        })()}
         <span className="app-menu-chevron" aria-hidden="true">
           <CaretDown size={11} weight="bold" />
         </span>
@@ -247,34 +253,45 @@ export function AppMenu({
               role={search ? 'listbox' : undefined}
               aria-label={search ? label : undefined}
             >
-              {options.map((option, index) => (
-                <button
-                  key={option.value}
-                  id={`${listId}-option-${index}`}
-                  type="button"
-                  role="option"
-                  aria-selected={option.value === value}
-                  className={[
-                    option.value === value ? 'selected' : '',
-                    index === active ? 'active' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                  tabIndex={-1}
-                  onMouseMove={(event) => {
-                    if (!event.movementX && !event.movementY) return;
-                    keyboardNavigation.current = false;
-                    setActive(index);
-                  }}
-                  onClick={() => choose(index)}
-                >
-                  <span>
-                    {option.label}
-                    {option.detail && <small>{option.detail}</small>}
-                  </span>
-                  {option.value === value && <span aria-hidden="true">✓</span>}
-                </button>
-              ))}
+              {options.map((option, index) => {
+                const showGroup =
+                  Boolean(option.group) &&
+                  (index === 0 || options[index - 1]?.group !== option.group);
+                return (
+                  <Fragment key={option.value}>
+                    {showGroup && (
+                      <div className="app-menu-group" role="presentation">
+                        {option.group}
+                      </div>
+                    )}
+                    <button
+                      id={`${listId}-option-${index}`}
+                      type="button"
+                      role="option"
+                      aria-selected={option.value === value}
+                      className={[
+                        option.value === value ? 'selected' : '',
+                        index === active ? 'active' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                      tabIndex={-1}
+                      onMouseMove={(event) => {
+                        if (!event.movementX && !event.movementY) return;
+                        keyboardNavigation.current = false;
+                        setActive(index);
+                      }}
+                      onClick={() => choose(index)}
+                    >
+                      <span>
+                        {option.label}
+                        {option.detail && <small>{option.detail}</small>}
+                      </span>
+                      {option.value === value && <span aria-hidden="true">✓</span>}
+                    </button>
+                  </Fragment>
+                );
+              })}
             </div>
             {search && !options.length && (
               <div className="muted-line" role="status">

@@ -184,11 +184,13 @@ export function createJob(
   accounts: Account[] = [],
 ): Job {
   const normalizedConfig = normalizeRunConfig(config, models, accounts);
-  const composite = config.method === 'smart' || config.method === 'combo';
+  const composite =
+    config.method === 'smart' || config.method === 'quick' || config.method === 'combo';
   const probeMethod =
     config.method &&
     config.method !== 'fingerprint' &&
     config.method !== 'smart' &&
+    config.method !== 'quick' &&
     config.method !== 'combo'
       ? config.method
       : undefined;
@@ -212,7 +214,7 @@ export function createJob(
     )?.quota;
     return {
       ...(quota ? { quota } : {}),
-      ...(composite ? { steps: [], strategy: config.method as 'smart' | 'combo' } : {}),
+      ...(composite ? { steps: [], strategy: config.method as 'smart' | 'quick' | 'combo' } : {}),
       ...(probeMethod ? { probeMethod } : {}),
       ...(probeMethod === 'vision' ? { visionCode: randomFourDigits() } : {}),
       id: `target-${index + 1}-${crypto.randomUUID()}`,

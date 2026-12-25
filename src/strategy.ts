@@ -28,6 +28,16 @@ export function combined(r: TargetResult, smart: boolean): AccountVerdict {
   if (!steps.length && r.skip) return { automatic: 'pending', reason: 'skipped' };
   const failure = steps.find((s) => s.verdict?.automatic === 'failed')?.verdict;
   if (failure) return failure;
+  if (r.strategy === 'quick') {
+    if (r.skip) return { automatic: 'pending', reason: 'skipped' };
+    if (
+      steps.some((s) => s.verdict?.probe === 'missed' || s.verdict?.automatic === 'degraded')
+    )
+      return { automatic: 'degraded', reason: 'probe', probe: 'missed' };
+    if (steps.length > 0 && steps.every((s) => s.verdict?.probe === 'passed'))
+      return { automatic: 'normal', reason: 'probe', probe: 'passed' };
+    return { automatic: 'pending', reason: 'combined' };
+  }
   if (fp?.sampleLeaders && (fp.automatic === 'degraded' || fp.automatic === 'normal')) return {...fp};
   if (r.skip) return { automatic: 'pending', reason: 'combined', ...evidence };
   if (!smart && steps.length === 1 && steps[0].verdict) return steps[0].verdict;
@@ -103,7 +113,8 @@ export async function executeStrategy(
 ) {
   const { config } = job,
     smart = config.method === 'smart',
-    multi = smart || config.method === 'combo';
+    quickMode = config.method === 'quick',
+    multi = smart || quickMode || config.method === 'combo';
   const random = ctx.random ?? Math.random;
   job.state = 'running';
   const alive = (r: TargetResult) =>
@@ -243,6 +254,9 @@ export async function executeStrategy(
         (r) => flagged.has(r) || r.steps?.some((s) => s.grade && s.grade.score < 100),
       ),
     );
+  } else if (quickMode) {
+    await stage('ciallo', job.results);
+    await stage('dingdong', job.results);
   } else if (multi) {
     for (const id of config.selectedTests!) await stage(id, job.results);
   } else await stage((config.method ?? 'fingerprint') as SingleMethod, job.results);

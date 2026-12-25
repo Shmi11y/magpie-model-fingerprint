@@ -5,6 +5,7 @@ import { matchVisionCode } from './vision-captcha';
 // Each request contains exactly one user message, with no earlier turns.
 export const prompts: Record<ProbeMethod, string> = {
   ciallo: 'ciallo',
+  dingdong: '叮咚鸡',
   ice: structuredPrompt('ice'),
   liars: structuredPrompt('liars'),
   math: structuredPrompt('math'),
@@ -58,6 +59,9 @@ export function probeOutcome(
     const face =
       /\((?=[^()\n]{2,24}\))(?=[^()\n]*[ω▽∀ᴗᵕヮ﹏口ヘロ◡дД◉‿꒳ᐛ∇_ー﹀∩∪w^・ツзε♡╯╰])[^()\n]*[・•◕≧≦^><´｀╥ಠ￣✧ツ≖◡°☆눈ᗒ≡˘≩≨˙ง∠*ಥっﾉ][^()\n]*\)|\^[_ .-]?\^|[><]_[><]|[≧>・]ω[≦<・]|\(ツ\)/u;
     return face.test(text) ? 'passed' : 'missed';
+  }
+  if (method === 'dingdong') {
+    return text.includes('大狗叫') ? 'passed' : 'missed';
   }
   if (!['carwash', 'candy', 'format'].includes(method))
     return gradeReply(method, reply)?.score === 100 ? 'passed' : 'missed';

@@ -63,7 +63,7 @@ test('poolStabilityReport ranks accounts by healthy rate and identifies 24h peak
   expect(r30.ranking[0]).toMatchObject({ id: 'a@x.com', healthy: 2, total: 3, rate: 67 });
 });
 
-test('Overview cards include quick copy-email, quick verdict toggle, and Stability toggle; MonitorSettings shows quotaRecheck', () => {
+test('Overview renders clean account cards and MonitorSettings shows quotaRecheck', () => {
   const job = demoHistory();
   addAccountVerdicts(job);
   const html = renderToStaticMarkup(
@@ -79,9 +79,7 @@ test('Overview cards include quick copy-email, quick verdict toggle, and Stabili
       renderDetails={() => null}
     />,
   );
-  expect(html).toContain('稳定度');
-  expect(html).toContain('复制账号邮箱');
-  expect(html).toContain('card-quick-ops');
+  expect(html).not.toContain('card-quick-ops');
 
   const msHtml = renderToStaticMarkup(
     <MonitorSettings
@@ -148,7 +146,7 @@ test('safe anti-risk defaults use 1x1 serial execution and jittered inter-accoun
   expect(job.pacingUntil).toBeUndefined();
 });
 
-test('Overview renders slimmed More menu, star-pin action, and one-click defaultModel test button', () => {
+test('Overview renders clean toolbar controls and one-click defaultModel test button', () => {
   const html = renderToStaticMarkup(
     <AccountVerdicts
       provider={demoAccounts[0].provider}
@@ -164,9 +162,8 @@ test('Overview renders slimmed More menu, star-pin action, and one-click default
       renderDetails={() => null}
     />,
   );
-  expect(html).toContain('sub-more-menu');
-  expect(html).toContain('更多');
-  expect(html).toContain('星标置顶');
+  expect(html).toContain('批量操作');
+  expect(html).toContain('排序：异常优先');
   expect(html).toContain(demoModels[0].id);
 });
 

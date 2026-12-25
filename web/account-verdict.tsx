@@ -4,12 +4,11 @@ import {
   accountHealth,
   accountTimelineBars,
   performanceByResult,
-  poolStabilityReport,
   healthFlags,
   type HealthFlag,
 } from '../src/health';
 import { HealthCells, HealthDetails, HealthRules, healthLabels } from './health';
-import { MagnifyingGlass, CaretDown, Copy, Check, Star } from '@phosphor-icons/react';
+import { MagnifyingGlass, CaretDown } from '@phosphor-icons/react';
 import { useMemo, useState, useEffect, useRef } from 'react';
 import type { MonitorPolicy } from '../src/monitor-policy';
 import { accountKey } from '../src/account-monitor';
@@ -159,7 +158,7 @@ export function VerdictBadge({
   method?: TestMethod;
 }) {
   const status = verdict.override?.status ?? verdict.automatic;
-  if (method === 'ciallo' && verdict.probe && !verdict.override)
+  if ((method === 'quick' || method === 'ciallo' || method === 'dingdong') && verdict.probe && !verdict.override)
     return (
       <span
         className={'verdict-badge ' + (verdict.probe === 'passed' ? 'passed' : 'degraded')}
@@ -498,7 +497,6 @@ export function AccountVerdicts({
     | (typeof priority)[number]
     | 'review'
     | 'emptyNow'
-    | 'starred'
     | 'badge:degraded'
     | 'badge:limited'
     | HealthFlag
@@ -528,62 +526,12 @@ export function AccountVerdicts({
   const [batchMode, setBatchMode] = useState(false);
   const [pickedKeys, setPickedKeys] = useState<string[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
-  const [copyState, setCopyState] = useState<'idle' | 'copied'>('idle');
   const [editingRemark, setEditingRemark] = useState(false);
   const [remarkDraft, setRemarkDraft] = useState('');
   const [remarkBusy, setRemarkBusy] = useState(false);
   const [remarkError, setRemarkError] = useState('');
-  const [showInsights, setShowInsights] = useState(false);
-  const [insightDays, setInsightDays] = useState<7 | 30>(7);
-  const [copiedId, setCopiedId] = useState('');
-  const [flippingId, setFlippingId] = useState('');
-  const [starred, setStarred] = useState<string[]>(() => {
-    try {
-      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('fp-starred-accounts') : null;
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-    } catch {
-      return [];
-    }
-  });
-  const toggleStar = (key: string) => {
-    setStarred((prev) => {
-      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
-      try {
-        if (typeof localStorage !== 'undefined')
-          localStorage.setItem('fp-starred-accounts', JSON.stringify(next));
-      } catch {}
-      return next;
-    });
-  };
-  const starredSet = useMemo(() => new Set(starred), [starred]);
-  const moreRef = useRef<HTMLDetailsElement>(null);
-  useEffect(() => {
-    const closeMore = (ev: Event) => {
-      const el = moreRef.current;
-      if (el?.open && !ev.composedPath().includes(el)) el.open = false;
-    };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape' && moreRef.current?.open) moreRef.current.open = false;
-    };
-    document.addEventListener('pointerdown', closeMore, true);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('pointerdown', closeMore, true);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, []);
   const lastFocusSeq = useRef(0);
   const viewThumb = useSlidingThumb<HTMLDivElement>('button.on', [viewMode, locale]);
-  const insightThumb = useSlidingThumb<HTMLDivElement>('button[aria-pressed="true"]', [
-    insightDays,
-    showInsights,
-    locale,
-  ]);
-  const stability = useMemo(
-    () => (showInsights && provider ? poolStabilityReport(jobs, members, provider, insightDays) : null),
-    [showInsights, jobs, members, provider, insightDays],
-  );
   const switchView = (mode: 'cards' | 'list') => {
     setViewMode(mode);
     try {
@@ -674,8 +622,6 @@ export function AccountVerdicts({
       };
     })
     .sort((a, b) => {
-      const starDiff = Number(starredSet.has(b.key)) - Number(starredSet.has(a.key));
-      if (starDiff) return starDiff;
       if (sortBy === 'healthy') {
         const rank = (r: { account: Account; status: string }) => {
           if (r.account.badge === 'limited') return 2;
@@ -710,13 +656,11 @@ export function AccountVerdicts({
   const matches = (row: (typeof rows)[number], value: typeof filter) =>
     value === 'emptyNow'
       ? row.quotaNow === 'empty'
-      : value === 'starred'
-        ? starredSet.has(row.key)
-        : value === 'badge:degraded'
-          ? row.account.badge === 'degraded'
-          : value === 'badge:limited'
-            ? row.account.badge === 'limited'
-            : row.status === value || row.flags.some((f) => f === value);
+      : value === 'badge:degraded'
+        ? row.account.badge === 'degraded'
+        : value === 'badge:limited'
+          ? row.account.badge === 'limited'
+          : row.status === value || row.flags.some((f) => f === value);
   const activeFilter = rows.some((row) => matches(row, filter)) ? filter : undefined;
   const query = search.trim().toLowerCase();
   const visible = rows.filter(
@@ -824,202 +768,60 @@ export function AccountVerdicts({
       r.account.badge === 'limited',
   ).length;
   const emptyCount = rows.filter((r) => matches(r, 'emptyNow')).length;
-  const badgeDegradedCount = rows.filter((r) => r.account.badge === 'degraded').length;
   const badgeLimitedCount = rows.filter((r) => r.account.badge === 'limited').length;
-  const starredCount = rows.filter((r) => starredSet.has(r.key)).length;
   const pickedSet = new Set(pickedKeys);
   const pickedRows = visible.filter((r) => pickedSet.has(r.key));
   const togglePick = (key: string) =>
     setPickedKeys((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
-  const buildExportRows = (): SummaryRow[] =>
-    visible.map((row) => {
-      const h = row.health[row.models.indexOf(row.primary)];
-      const summary = row.results?.get(row.primary)?.[0];
-      const meters = liveMeters?.[row.key] ?? [];
-      const m5h = meters.find((m) => m.label === '5h');
-      const m7d = meters.find((m) => m.label === '7d');
-      const badgeLabel =
-        row.account.badge === 'normal'
-          ? tr('正常', '正常', 'Normal')
-          : row.account.badge === 'degraded'
-            ? tr('降智', '降智', 'Degraded')
-            : row.account.badge === 'limited'
-              ? tr('限流降智', '限流降智', 'Limited')
-              : '—';
-      const loadText = h?.total ? `${h.loads}/${h.total}` : '—';
-      const testedAt = summary
-        ? new Date(summary.job.createdAt).toLocaleString(locale, {
-            month: '2-digit',
-            day: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-            hour12: false,
-          })
-        : '—';
-      return {
-        account: stripLegacyLabel(row.account.name) || row.account.id,
-        badge: badgeLabel,
-        status: labels[row.status] ?? row.status,
-        m5h: m5h ? `${m5h.remaining}%` : '—',
-        m7d: m7d ? `${m7d.remaining}%` : '—',
-        rate7d: h?.healthyRate !== undefined ? `${h.healthyRate}%` : '—',
-        load: loadText,
-        testedAt,
-      };
-    });
-  const copySummary = async () => {
-    const md = buildSummaryMarkdown(buildExportRows(), locale);
-    try {
-      await navigator.clipboard.writeText(md);
-      setCopyState('copied');
-      setTimeout(() => setCopyState('idle'), 2000);
-    } catch {}
-  };
-  const downloadCsv = () => {
-    const csv = buildSummaryCsv(buildExportRows(), locale);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `fingerprint-summary-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  const normalOnlyCount = normalCount;
+  const issueOnlyCount = issueCount;
   return (
-    <div className="account-verdicts">
-      <div className="overview-kpis" role="group" aria-label={tr('状态总览', '狀態總覽', 'Status summary')}>
-        <button
-          type="button"
-          className="kpi-card kpi-total"
-          aria-pressed={!activeFilter && !onlyIssues}
-          onClick={() => {
-            setFilter(undefined);
-            setOnlyIssues(false);
-            setSearch('');
-          }}
-        >
-          <span className="kpi-label">{tr('监控中账号', '監控中帳號', 'Monitored accounts')}</span>
-          <span className="kpi-value">
-            {members.length} <small>{provider}</small>
-          </span>
-        </button>
-        <button
-          type="button"
-          className="kpi-card kpi-normal"
-          aria-pressed={activeFilter === 'normal'}
-          onClick={() => {
-            setFilter(activeFilter === 'normal' ? undefined : 'normal');
-            setOnlyIssues(false);
-          }}
-        >
-          <span className="kpi-label">{tr('状态正常', '狀態正常', 'Normal')}</span>
-          <span className="kpi-value">{normalCount}</span>
-        </button>
-        <button
-          type="button"
-          className={'kpi-card kpi-issues' + (issueCount > 0 ? ' has-issues' : '')}
-          aria-pressed={onlyIssues}
-          onClick={() => {
-            setOnlyIssues(!onlyIssues);
-            setFilter(undefined);
-          }}
-        >
-          <span className="kpi-label">{tr('疑似降智 / 限流', '疑似降智 / 限流', 'Suspected / issues')}</span>
-          <span className="kpi-value">{issueCount}</span>
-        </button>
-        <button
-          type="button"
-          className="kpi-card kpi-empty"
-          aria-pressed={activeFilter === 'emptyNow'}
-          onClick={() => {
-            setFilter(activeFilter === 'emptyNow' ? undefined : 'emptyNow');
-            setOnlyIssues(false);
-          }}
-        >
-          <span className="kpi-label">{tr('当前无额度', '目前無額度', 'No quota now')}</span>
-          <span className="kpi-value">{emptyCount}</span>
-        </button>
-      </div>
-      <div className="lab-filters">
-        <label>
-          <MagnifyingGlass size={14} />
-          <input
-            type="search"
-            placeholder={tr('搜索账号或模型', '搜尋帳號或模型', 'Search accounts or models')}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </label>
-        <div
-          ref={viewThumb.ref}
-          className={'view-mode-switch' + (viewThumb.hasThumb ? ' has-thumb' : '')}
-          role="group"
-          aria-label={tr('显示视图', '顯示檢視', 'Display mode')}
-        >
-          {viewThumb.style && (
-            <span className="seg-thumb" style={viewThumb.style} aria-hidden="true" />
+    <div className="account-verdicts pool-canvas">
+      <div className="lab-filters pool-toolbar">
+        <div className="pool-toolbar-left">
+          {picker}
+          {choices.length > 1 && (
+            <div className="comparison-filter">
+              <AppMenu
+                label={tr('按模型筛选', '按模型篩選', 'Filter by model')}
+                value={selectedModel}
+                options={[
+                  { value: '', label: tr('全部模型', '全部模型', 'All models') },
+                  ...choices.map((id) => ({
+                    value: id,
+                    label:
+                      availableModels.find((m) => m.id === id)?.name ?? id.slice(provider.length + 1),
+                  })),
+                ]}
+                onChange={(value) => {
+                  setModelFilter(value);
+                  setDetail(undefined);
+                  setDetailModel(undefined);
+                  setFilter(undefined);
+                  setConfirmBatch('');
+                }}
+              />
+            </div>
           )}
-          <button
-            type="button"
-            className={viewMode === 'cards' ? 'on' : ''}
-            aria-pressed={viewMode === 'cards'}
-            onClick={() => switchView('cards')}
-          >
-            {tr('卡片', '卡片', 'Cards')}
-          </button>
-          <button
-            type="button"
-            className={viewMode === 'list' ? 'on' : ''}
-            aria-pressed={viewMode === 'list'}
-            onClick={() => switchView('list')}
-          >
-            {tr('列表', '清單', 'List')}
-          </button>
-        </div>
-        {picker}
-        {choices.length > 1 && (
-          <div className="comparison-filter">
-            <AppMenu
-              label={tr('按模型筛选', '按模型篩選', 'Filter by model')}
-              value={selectedModel}
-              options={[
-                { value: '', label: tr('全部模型', '全部模型', 'All models') },
-                ...choices.map((id) => ({
-                  value: id,
-                  label:
-                    availableModels.find((m) => m.id === id)?.name ?? id.slice(provider.length + 1),
-                })),
-              ]}
-              onChange={(value) => {
-                setModelFilter(value);
-                setDetail(undefined);
-                setDetailModel(undefined);
-                setFilter(undefined);
-                setConfirmBatch('');
-              }}
+          <label className="pool-search">
+            <MagnifyingGlass size={13} />
+            <input
+              type="search"
+              placeholder={tr('搜索账号或模型…', '搜尋帳號或模型…', 'Search accounts or models…')}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
             />
-          </div>
-        )}
-        {onTest && (
-          <MethodPicker
-            compact
-            savedMethod={initialMethod}
-            locale={locale}
-            method={quickMethod}
-            onChange={setQuickChoice}
-          />
-        )}
-        <div className="toolbar-actions">
-          {onToggleCompare && (
-            <button
-              type="button"
-              className="secondary-button"
-              disabled={compareDisabled}
-              aria-expanded={compareActive}
-              onClick={onToggleCompare}
-            >
-              {tr('对比', '比較', 'Compare')}
-            </button>
+          </label>
+        </div>
+        <div className="toolbar-actions pool-toolbar-right">
+          {onTest && (
+            <MethodPicker
+              compact
+              savedMethod={initialMethod}
+              locale={locale}
+              method={quickMethod}
+              onChange={setQuickChoice}
+            />
           )}
           {onTest && (
             <button
@@ -1039,7 +841,7 @@ export function AccountVerdicts({
               title={testAllTitle}
               onClick={() => onTestAll(quickMethod)}
             >
-              {tr('一键检测全部', '一鍵檢測全部', 'Test all')}
+              {tr('检测全部', '檢測全部', 'Test all')}
               {testAllCount ? ' · ' + testAllCount : ''}
             </button>
           )}
@@ -1071,101 +873,127 @@ export function AccountVerdicts({
           </div>
         </div>
       )}
-      <div className="lab-stats">
-        <button
-          type="button"
-          aria-pressed={!activeFilter && !onlyIssues}
-          onClick={() => {
-            setFilter(undefined);
-            setOnlyIssues(false);
-            setSearch('');
-          }}
-        >
-          {tr('全部', '全部', 'All')} <strong>{members.length}</strong>
-        </button>
-        {starredCount > 0 && (
+      <div className="lab-stats pool-filter-rail">
+        <div className="pool-filter-pills" role="group" aria-label={tr('状态筛选', '狀態篩選', 'Filter by status')}>
           <button
             type="button"
-            className="starred-filter"
-            aria-pressed={activeFilter === 'starred'}
+            aria-pressed={!activeFilter && !onlyIssues}
             onClick={() => {
-              setFilter(activeFilter === 'starred' ? undefined : 'starred');
+              setFilter(undefined);
+              setOnlyIssues(false);
+              setSearch('');
+            }}
+          >
+            {tr('全部', '全部', 'All')} <strong>{members.length}</strong>
+          </button>
+          <button
+            type="button"
+            className="normal"
+            aria-pressed={activeFilter === 'normal'}
+            aria-label={labels.normal + ' · ' + normalOnlyCount}
+            onClick={() => {
+              setFilter(activeFilter === 'normal' ? undefined : 'normal');
               setOnlyIssues(false);
             }}
           >
-            ★ {tr('星标', '星標', 'Starred')} <strong>{starredCount}</strong>
+            <i className="rail-dot ok" aria-hidden="true" />
+            {tr('正常', '正常', 'Normal')} <strong>{normalOnlyCount}</strong>
           </button>
-        )}
-        {badgeDegradedCount > 0 && (
           <button
             type="button"
             className="degraded"
-            aria-pressed={activeFilter === 'badge:degraded'}
+            aria-pressed={onlyIssues}
+            aria-label={labels.degraded + ' · ' + issueOnlyCount}
             onClick={() => {
-              setFilter(activeFilter === 'badge:degraded' ? undefined : 'badge:degraded');
-              setOnlyIssues(false);
+              setOnlyIssues(!onlyIssues);
+              setFilter(undefined);
             }}
           >
-            {tr('降智', '降智', 'Degraded')} <strong>{badgeDegradedCount}</strong>
+            <i className="rail-dot warn" aria-hidden="true" />
+            {tr('降智 / 异常', '降智 / 異常', 'Issues')} <strong>{issueOnlyCount}</strong>
           </button>
-        )}
-        {badgeLimitedCount > 0 && (
-          <button
-            type="button"
-            className="failed"
-            aria-pressed={activeFilter === 'badge:limited'}
-            onClick={() => {
-              setFilter(activeFilter === 'badge:limited' ? undefined : 'badge:limited');
-              setOnlyIssues(false);
-            }}
-          >
-            {tr('限流降智', '限流降智', 'Limited')} <strong>{badgeLimitedCount}</strong>
-          </button>
-        )}
-        {(
-          [
-            ...healthFlags,
-            'emptyNow',
-            'passed',
-            'missed',
-            'visual',
-            'normal',
-            'high',
-            'degraded',
-            'volatile',
-            'review',
-            'recovering',
-            'pending',
-            ...failureKinds,
-            'failed',
-            'untested',
-            'unavailable',
-          ] as const
-        ).map((status) => {
-          const count = rows.filter((row) => matches(row, status)).length;
-          if (!count) return null;
-          return (
+          {badgeLimitedCount > 0 && (
             <button
               type="button"
-              key={status}
-              className={status}
-              aria-pressed={activeFilter === status}
-              aria-label={labels[status] + ' · ' + count}
+              className="failed"
+              aria-pressed={activeFilter === 'badge:limited'}
               onClick={() => {
-                setFilter(activeFilter === status ? undefined : status);
+                setFilter(activeFilter === 'badge:limited' ? undefined : 'badge:limited');
                 setOnlyIssues(false);
               }}
             >
-              {labels[status]} <strong>{count}</strong>
+              <i className="rail-dot bad" aria-hidden="true" />
+              {tr('限流', '限流', 'Limited')} <strong>{badgeLimitedCount}</strong>
             </button>
-          );
-        })}
+          )}
+          {emptyCount > 0 && (
+            <button
+              type="button"
+              className="emptyNow"
+              aria-pressed={activeFilter === 'emptyNow'}
+              aria-label={labels.emptyNow + ' · ' + emptyCount}
+              onClick={() => {
+                setFilter(activeFilter === 'emptyNow' ? undefined : 'emptyNow');
+                setOnlyIssues(false);
+              }}
+            >
+              <i className="rail-dot muted" aria-hidden="true" />
+              {tr('无额度', '無額度', 'No quota')} <strong>{emptyCount}</strong>
+            </button>
+          )}
+          {([...healthFlags, ...failureKinds, 'untested', 'unavailable'] as const).map((status) => {
+            const count = rows.filter((row) => matches(row, status)).length;
+            if (!count) return null;
+            if (status === 'quota' && emptyCount > 0 && emptyCount === count) return null;
+            return (
+              <button
+                type="button"
+                key={status}
+                className={status}
+                aria-pressed={activeFilter === status}
+                aria-label={labels[status] + ' · ' + count}
+                onClick={() => {
+                  setFilter(activeFilter === status ? undefined : status);
+                  setOnlyIssues(false);
+                }}
+              >
+                {labels[status]} <strong>{count}</strong>
+              </button>
+            );
+          })}
+        </div>
         <div className="overview-sub-tools">
           {visible.length !== members.length && (
             <span className="filter-ratio">
               {visible.length} / {members.length}
             </span>
           )}
+          <div
+            ref={viewThumb.ref}
+            className={'view-mode-switch' + (viewThumb.hasThumb ? ' has-thumb' : '')}
+            role="group"
+            aria-label={tr('显示视图', '顯示檢視', 'Display mode')}
+          >
+            {viewThumb.style && (
+              <span className="seg-thumb" style={viewThumb.style} aria-hidden="true" />
+            )}
+            <button
+              type="button"
+              className={viewMode === 'cards' ? 'on' : ''}
+              aria-pressed={viewMode === 'cards'}
+              onClick={() => switchView('cards')}
+            >
+              {tr('卡片', '卡片', 'Cards')}
+            </button>
+            <button
+              type="button"
+              className={viewMode === 'list' ? 'on' : ''}
+              aria-pressed={viewMode === 'list'}
+              onClick={() => switchView('list')}
+            >
+              {tr('列表', '清單', 'List')}
+            </button>
+          </div>
           <button
             type="button"
             className="sub-tool-btn"
@@ -1174,20 +1002,14 @@ export function AccountVerdicts({
               switchSort(sortBy === 'issues' ? 'healthy' : sortBy === 'healthy' ? 'quota' : 'issues')
             }
           >
-            {sortBy === 'issues'
-              ? tr('排序：异常优先', '排序：異常優先', 'Sort: Issues')
-              : sortBy === 'healthy'
-                ? tr('排序：正常优先', '排序：正常優先', 'Sort: Healthy')
-                : tr('排序：额度优先', '排序：額度優先', 'Sort: Quota')}
-          </button>
-          <button
-            type="button"
-            className={'sub-tool-btn' + (showInsights ? ' is-on' : '')}
-            aria-pressed={showInsights}
-            disabled={!jobs.length}
-            onClick={() => setShowInsights((v) => !v)}
-          >
-            {tr('稳定度', '穩定度', 'Stability')}
+            <span>
+              {sortBy === 'issues'
+                ? tr('排序：异常优先', '排序：異常優先', 'Sort: Issues')
+                : sortBy === 'healthy'
+                  ? tr('排序：正常优先', '排序：正常優先', 'Sort: Healthy')
+                  : tr('排序：额度优先', '排序：額度優先', 'Sort: Quota')}
+            </span>
+            <CaretDown size={10} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -1198,202 +1020,35 @@ export function AccountVerdicts({
               setPickedKeys([]);
             }}
           >
-            {batchMode ? tr('退出批量', '退出批次', 'Done') : tr('批量操作', '批次操作', 'Select')}
+            {batchMode ? tr('完成批量', '完成批次', 'Done') : tr('批量操作', '批次操作', 'Select')}
           </button>
-          <details ref={moreRef} className="sub-more-menu">
-            <summary className="sub-tool-btn">
-              {copyState === 'copied'
-                ? tr('已复制汇总', '已複製彙總', 'Copied')
+          {provider === 'codex' && onSyncCodexOrder && (
+            <button
+              type="button"
+              className="sub-tool-btn"
+              disabled={syncState === 'busy'}
+              onClick={async () => {
+                setSyncState('busy');
+                try {
+                  await onSyncCodexOrder();
+                  setSyncState('done');
+                  setTimeout(() => setSyncState('idle'), 2000);
+                } catch {
+                  setSyncState('idle');
+                }
+              }}
+            >
+              {syncState === 'busy'
+                ? tr('同步中…', '同步中…', 'Syncing…')
                 : syncState === 'done'
                   ? tr('已同步排序', '已同步排序', 'Synced')
-                  : tr('更多', '更多', 'More')}
-              <CaretDown size={10} weight="bold" aria-hidden="true" />
-            </summary>
-            <div className="sub-more-pop" role="menu">
-              {provider === 'codex' && onSyncCodexOrder && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={syncState === 'busy'}
-                  onClick={async () => {
-                    if (moreRef.current) moreRef.current.open = false;
-                    setSyncState('busy');
-                    try {
-                      await onSyncCodexOrder();
-                      setSyncState('done');
-                      setTimeout(() => setSyncState('idle'), 2000);
-                    } catch {
-                      setSyncState('idle');
-                    }
-                  }}
-                >
-                  {syncState === 'busy'
-                    ? tr('同步中…', '同步中…', 'Syncing…')
-                    : tr('同步 Magpie 排序', '同步 Magpie 排序', 'Sync Magpie order')}
-                </button>
-              )}
-              <button
-                type="button"
-                role="menuitem"
-                disabled={!visible.length}
-                onClick={() => {
-                  if (moreRef.current) moreRef.current.open = false;
-                  void copySummary();
-                }}
-              >
-                {tr('复制汇总 (Markdown)', '複製彙總 (Markdown)', 'Copy summary (MD)')}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                disabled={!visible.length}
-                onClick={() => {
-                  if (moreRef.current) moreRef.current.open = false;
-                  downloadCsv();
-                }}
-              >
-                {tr('导出 CSV 表格', '匯出 CSV 表格', 'Export CSV')}
-              </button>
-            </div>
-          </details>
+                  : tr('同步排序', '同步排序', 'Sync order')}
+            </button>
+          )}
         </div>
       </div>
-      {showInsights && stability && (
-        <section
-          className="pool-insights"
-          aria-label={tr('账号池稳定度统计', '帳號池穩定度統計', 'Pool stability insights')}
-        >
-          <header className="insights-head">
-            <div className="insights-title">
-              <strong>{tr('账号池健康统计', '帳號池健康統計', 'Pool stability insights')}</strong>
-              <span className="lab-meta">
-                {stability.peakHour != null && stability.peakCount > 0
-                  ? tr(
-                      `高发异常时段 ${String(stability.peakHour).padStart(2, '0')}:00–${String((stability.peakHour + 1) % 24).padStart(2, '0')}:00（${stability.peakCount} 次）`,
-                      `高發異常時段 ${String(stability.peakHour).padStart(2, '0')}:00–${String((stability.peakHour + 1) % 24).padStart(2, '0')}:00（${stability.peakCount} 次）`,
-                      `Peak issue hour ${String(stability.peakHour).padStart(2, '0')}:00 (${stability.peakCount})`,
-                    )
-                  : tr('统计窗口内暂无异常高峰', '統計視窗內暫無異常高峰', 'No issue peak in window')}
-              </span>
-            </div>
-            <div className="insights-actions">
-              <div
-                ref={insightThumb.ref}
-                className={'insight-range' + (insightThumb.hasThumb ? ' has-thumb' : '')}
-                role="group"
-                aria-label={tr('统计范围', '統計範圍', 'Window')}
-              >
-                {insightThumb.style && (
-                  <span className="seg-thumb" style={insightThumb.style} aria-hidden="true" />
-                )}
-                {([7, 30] as const).map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    aria-pressed={insightDays === d}
-                    onClick={() => setInsightDays(d)}
-                  >
-                    {d === 7 ? tr('近 7 天', '近 7 天', '7 d') : tr('近 30 天', '近 30 天', '30 d')}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                className="sub-tool-btn"
-                onClick={() => setShowInsights(false)}
-              >
-                {tr('收起', '收合', 'Hide')}
-              </button>
-            </div>
-          </header>
-          <div className="insights-grid">
-            <div className="insights-col">
-              <div className="insights-subhead">
-                <span>{tr('正常率排行', '正常率排行', 'Stability ranking')}</span>
-                <small>{tr('按正常率从高到低', '按正常率由高至低', 'Highest first')}</small>
-              </div>
-              {stability.ranking.length ? (
-                <ul className="insight-rank-list">
-                  {stability.ranking.slice(0, 8).map((item) => {
-                    const clean = stripLegacyLabel(item.name) || item.id;
-                    return (
-                      <li key={item.id} className="insight-rank-row">
-                        <span className="insight-rank-name" title={item.id}>
-                          {clean}
-                        </span>
-                        <span className="tl-mini-strip" aria-hidden="true">
-                          {accountTimelineBars(jobs, provider, item.id, 20).map((b, bi) => (
-                            <i
-                              key={b.jobId + '-' + bi}
-                              className={'tl-cell ' + b.state}
-                              title={`${b.at.slice(0, 16).replace('T', ' ')} · ${b.label}`}
-                            />
-                          ))}
-                        </span>
-                        <span className="insight-bar-track" aria-hidden="true">
-                          <i
-                            className={
-                              item.rate >= 80 ? 'ok' : item.rate >= 50 ? 'mid' : 'low'
-                            }
-                            style={{ width: `${item.rate}%` }}
-                          />
-                        </span>
-                        <strong className="insight-rank-rate">{item.rate}%</strong>
-                        <small className="insight-rank-meta">
-                          {item.healthy}/{item.total}
-                          {item.rate429 > 0 ? ` · 429×${item.rate429}` : ''}
-                        </small>
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : (
-                <p className="lab-meta">
-                  {tr('当前时间窗口内暂无有效检测记录。', '目前時間視窗內暫無有效檢測記錄。', 'No usable records in this window.')}
-                </p>
-              )}
-            </div>
-            <div className="insights-col">
-              <div className="insights-subhead">
-                <span>{tr('24 小时异常分布', '24 小時異常分佈', '24h issue distribution')}</span>
-                <small>
-                  {tr(
-                    `累计 ${stability.totalIssues} 次异常`,
-                    `累計 ${stability.totalIssues} 次異常`,
-                    `${stability.totalIssues} issues`,
-                  )}
-                </small>
-              </div>
-              <div className="insight-hours" role="img" aria-label={tr('24 小时异常分布图', '24 小時異常分佈圖', '24-hour issue chart')}>
-                {stability.hourlyIssues.map((count, hr) => {
-                  const pctH = stability.peakCount
-                    ? Math.round((count / stability.peakCount) * 100)
-                    : 0;
-                  const isPeak = stability.peakHour === hr && count > 0;
-                  return (
-                    <span
-                      key={hr}
-                      className={'insight-hour-col' + (isPeak ? ' is-peak' : '')}
-                      title={`${String(hr).padStart(2, '0')}:00–${String((hr + 1) % 24).padStart(2, '0')}:00 · ${count} ${tr('次异常', '次異常', 'issues')}`}
-                    >
-                      <i style={{ height: `${count ? Math.max(12, pctH) : 4}%` }} />
-                    </span>
-                  );
-                })}
-              </div>
-              <div className="insight-hours-axis" aria-hidden="true">
-                <span>00</span>
-                <span>06</span>
-                <span>12</span>
-                <span>18</span>
-                <span>23</span>
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
       {batchMode && (
-        <div className="batch-bar" role="region" aria-label={tr('批量操作', '批次操作', 'Batch actions')}>
+        <div className="batch-bar batch-dock" role="region" aria-label={tr('批量操作', '批次操作', 'Batch actions')}>
           <span className="batch-count">
             {tr(
               `已选 ${pickedRows.length} / ${visible.length}`,
@@ -1598,7 +1253,6 @@ export function AccountVerdicts({
                     : defaultModel && available.has(defaultModel)
                       ? defaultModel
                       : undefined;
-                  const isStarred = starredSet.has(key);
                   const run = (id: string) => {
                     setChoosing('');
                     setConfirmBatch('');
@@ -1609,18 +1263,12 @@ export function AccountVerdicts({
                   };
                   const picked = pickedSet.has(key);
                   const interactive = models.length > 0 || batchMode;
-                  const emailText = account.id.split(' · ')[0];
-                  const isNormalNow =
-                    account.badge === 'normal' ||
-                    (!account.badge && (status === 'normal' || status === 'passed'));
-                  const nextQuickStatus: ManualVerdict = isNormalNow ? 'degraded' : 'normal';
                   return (
                     <article
                       className={
                         'status-item' +
                         (expanded ? ' is-selected' : '') +
-                        (batchMode && picked ? ' is-picked' : '') +
-                        (isStarred ? ' is-starred' : '')
+                        (batchMode && picked ? ' is-picked' : '')
                       }
                       key={key}
                     >
@@ -1733,7 +1381,7 @@ export function AccountVerdicts({
                                 >
                                   <VerdictBadge
                                     locale={locale}
-                                    method={capability.result.probeMethod}
+                                    method={capability.result.strategy ?? capability.result.probeMethod}
                                     verdict={capability.verdict}
                                   />{' '}
                                   <small>{tr('上次', '上次', 'Prior')}</small>
@@ -1763,7 +1411,7 @@ export function AccountVerdicts({
                               <VerdictBadge
                                 verdict={summary.verdict}
                                 locale={locale}
-                                method={summary.result.probeMethod}
+                                method={summary.result.strategy ?? summary.result.probeMethod}
                               />
                             ) : (
                               <span className="lab-meta">{labels[status]}</span>
@@ -1777,75 +1425,6 @@ export function AccountVerdicts({
                             >
                               {service}
                             </small>
-                            {!batchMode && (
-                              <span className="card-quick-ops">
-                                <button
-                                  type="button"
-                                  className={'card-op-btn' + (isStarred ? ' is-starred' : '')}
-                                  aria-pressed={isStarred}
-                                  title={
-                                    isStarred
-                                      ? tr('取消星标置顶', '取消星標置頂', 'Unstar account')
-                                      : tr('星标置顶为主力号', '星標置頂為主力號', 'Star & pin account')
-                                  }
-                                  aria-label={tr('星标置顶', '星標置頂', 'Star account')}
-                                  onClick={(ev) => {
-                                    ev.stopPropagation();
-                                    toggleStar(key);
-                                  }}
-                                >
-                                  <Star size={11} weight={isStarred ? 'fill' : 'regular'} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className={'card-op-btn' + (copiedId === key ? ' is-ok' : '')}
-                                  title={
-                                    copiedId === key
-                                      ? tr('已复制邮箱', '已複製信箱', 'Copied')
-                                      : tr('复制账号邮箱', '複製帳號信箱', 'Copy account email')
-                                  }
-                                  aria-label={tr('复制账号邮箱', '複製帳號信箱', 'Copy email')}
-                                  onClick={(ev) => {
-                                    ev.stopPropagation();
-                                    void navigator.clipboard?.writeText(emailText).then(() => {
-                                      setCopiedId(key);
-                                      setTimeout(() => setCopiedId((cur) => (cur === key ? '' : cur)), 1500);
-                                    });
-                                  }}
-                                >
-                                  {copiedId === key ? <Check size={11} weight="bold" /> : <Copy size={11} />}
-                                </button>
-                                {summary && (
-                                  <button
-                                    type="button"
-                                    className="card-op-btn"
-                                    disabled={flippingId === key}
-                                    title={
-                                      nextQuickStatus === 'normal'
-                                        ? tr('快捷标为正常', '快捷標為正常', 'Quick mark normal')
-                                        : tr('快捷标为降智', '快捷標為降智', 'Quick mark degraded')
-                                    }
-                                    onClick={async (ev) => {
-                                      ev.stopPropagation();
-                                      setFlippingId(key);
-                                      try {
-                                        await onChange(
-                                          summary.job.id,
-                                          summary.result.id,
-                                          nextQuickStatus,
-                                        );
-                                      } finally {
-                                        setFlippingId('');
-                                      }
-                                    }}
-                                  >
-                                    {nextQuickStatus === 'normal'
-                                      ? tr('标正常', '標正常', 'Normal')
-                                      : tr('标降智', '標降智', 'Degraded')}
-                                  </button>
-                                )}
-                              </span>
-                            )}
                           </span>
                           <span
                             className="status-score"
@@ -1869,9 +1448,14 @@ export function AccountVerdicts({
                             {stale && <small>{tr('已过期', '已過期', 'Stale')}</small>}
                           </span>
                           <HealthCells health={h} locale={locale} />
-                          <span className="spark" aria-hidden="true">
+                          <span
+                            className={
+                              'spark' + ((results?.get(primary)?.length ?? 0) < 2 ? ' is-empty' : '')
+                            }
+                            aria-hidden="true"
+                          >
                             {(results?.get(primary)?.length ?? 0) < 2
-                              ? '—'
+                              ? null
                               : results
                                   ?.get(primary)
                                   ?.slice(0, 10)
@@ -2231,15 +1815,18 @@ export function AccountVerdicts({
         </aside>
       </div>
       <details className="verdict-rules">
-        <summary>{translate(locale, '自动判定规则', '自動判定規則', 'Automatic rules')}</summary>
+        <summary>
+          <span>{translate(locale, '自动判定规则', '自動判定規則', 'Automatic rules')}</span>
+          <CaretDown size={13} className="rules-caret" aria-hidden="true" />
+        </summary>
         <EvidenceRules locale={locale} />
         <HealthRules locale={locale} />
         <p className="muted-line">
           {translate(
             locale,
-            '任意检测模式（智能检测、模型指纹、Ciallo 快测、推理单题与自由组合）的判定结果均直接更新账号标记与 Codex 备注：测试正常或通过即标为正常并清除异常前缀；任一异常或未通过标为🟠降智；不回复、请求失败或指纹不足三条有效样本标为🔴限流降智。无额度、取消、跳过及纯人工视觉题保留原标记。仅同步本机 Codex 账号，并自动将正常账号排在 Magpie 账号列表上方。',
-            '任意檢測模式（智能檢測、模型指紋、Ciallo 快測、推理單題與自由組合）的判定結果均直接更新帳號標記與 Codex 備註：測試正常或通過即標為正常並清除異常前綴；任一異常或未通過標為🟠降智；不回覆、請求失敗或指紋不足三條有效樣本標為🔴限流降智。無額度、取消、略過及純人工視覺題保留原標記。僅同步本機 Codex 帳號，並自動將正常帳號排在 Magpie 帳號清單上方。',
-            'Any test mode (Smart check, Fingerprint, Ciallo, single reasoning checks, or Custom mix) updates account badges and Codex aliases directly: passing/normal clears abnormal prefixes, misses or mismatches flag 🟠降智, and no-reply, failures, or incomplete fingerprints flag 🔴限流降智. Exhausted quota, cancellations, skips, and visual-only checks preserve the previous status. Local Codex only; healthy accounts are automatically sorted above degraded ones in Magpie.',
+            '任意检测模式（模型指纹、Ciallo / 叮咚鸡快测、专项评测）的判定结果均直接更新账号标记与 Codex 备注：测试正常或通过即标为正常并清除异常前缀；任一异常或未通过标为🟠降智；不回复、请求失败或指纹不足三条有效样本标为🔴限流降智。无额度、取消、跳过及纯人工视觉题保留原标记。仅同步本机 Codex 账号，并自动将正常账号排在 Magpie 账号列表上方。',
+            '任意檢測模式（模型指紋、Ciallo / 叮咚雞快測、專項評測）的判定結果均直接更新帳號標記與 Codex 備註：測試正常或通過即標為正常並清除異常前綴；任一異常或未通過標為🟠降智；不回覆、請求失敗或指紋不足三條有效樣本標為🔴限流降智。無額度、取消、略過及純人工視覺題保留原標記。僅同步本機 Codex 帳號，並自動將正常帳號排在 Magpie 帳號清單上方。',
+            'Any test mode (Fingerprint, Ciallo / Dingdong quick probes, or Capability probes) updates account badges and Codex aliases directly: passing/normal clears abnormal prefixes, misses or mismatches flag 🟠降智, and no-reply, failures, or incomplete fingerprints flag 🔴限流降智. Exhausted quota, cancellations, skips, and visual-only checks preserve the previous status. Local Codex only; healthy accounts are automatically sorted above degraded ones in Magpie.',
           )}
         </p>
       </details>

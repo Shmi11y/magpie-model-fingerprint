@@ -89,30 +89,6 @@ export function SamplingOptions({
           />
         </div>
       </div>
-      {(!settings.method || settings.method === 'fingerprint') && (
-        <div className="catalog-field">
-          <span>{tr('指纹采样轮次', '指紋取樣輪次', 'Fingerprint rounds')}</span>
-          <AppMenu
-            label={tr('指纹采样轮次', '指紋取樣輪次', 'Fingerprint rounds')}
-            value={String(settings.fingerprintRounds ?? 3)}
-            options={[
-              { value: '3', label: tr('标准 3 轮', '標準 3 輪', 'Standard (3 rounds)') },
-              {
-                value: 'auto',
-                label: tr('省额度自升级（1→3）', '省額度自升級（1→3）', 'Auto-escalate (1→3)'),
-              },
-              { value: '1', label: tr('快速 1 轮', '快速 1 輪', 'Quick (1 round)') },
-            ]}
-            onChange={(val) =>
-              onChange({
-                ...settings,
-                fingerprintRounds:
-                  val === 'auto' ? 'auto' : val === '1' ? 1 : 3,
-              })
-            }
-          />
-        </div>
-      )}
       {requestsPerTarget(settings.method) > 1 && (
         <label className="policy-alert">
           <input

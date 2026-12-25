@@ -21,6 +21,10 @@
   --line-2: color-mix(in srgb, var(--line) 70%, transparent);
   --sel: var(--accent-soft);
 }
+html {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
 html,
 body,
 #root {
@@ -31,11 +35,10 @@ body {
   height: auto;
   min-height: 100vh;
   padding: 0;
-  overflow: auto;
+  overflow: visible;
   background: var(--bg);
   color: var(--fg);
   font: 13px/1.4 var(--font);
-  -webkit-font-smoothing: antialiased;
 }
 button,
 input,

@@ -1,7 +1,7 @@
 {
   "name": "magpie-model-fingerprint",
-  "version": "1.10.1",
-  "description": "Magpie 模型指纹 (Model Fingerprint) · 账号降智/限流检测、外部接口直测、工具调用与视觉防丢图防阉割探针、路由组拆解、在线参考库、四态结论与假流式协议审计、60 格健康彩条、液态玻璃主题、Codex 备注/排序/隔离与 Webhook 推送",
+  "version": "2.0.0",
+  "description": "Magpie 模型指纹 (Model Fingerprint) · 极简原生界面：模型数字指纹（标准 3 轮）、Ciallo / 叮咚鸡快测、工具调用/视觉防丢图/糖果推理/鹈鹕骑车专项评测、外部中转直测、自动巡检与 Codex 账号池治理",
   "type": "module",
   "license": "MIT",
   "main": "dist/plugin.js",
@@ -31,9 +31,9 @@
   "magpie": {
     "name": "模型指纹 Model Fingerprint",
     "summary": {
-      "en": "Model fingerprint & anti-nerf suite for Magpie accounts and external APIs: degradation/rate-limit checks, tool-calling & vision probes, routing-group unpack, online bank, protocol/fake-stream audit, Liquid Glass, Codex pool governance & webhooks.",
-      "zh": "Magpie 账号与外部接口模型指纹与防阉割套件：降智/限流检测、工具调用与视觉防丢图探针、路由组拆解、在线参考库、假流式协议审计、液态玻璃主题、Codex 账号池治理与 Webhook 推送。",
-      "zh-TW": "Magpie 帳號與外部介面模型指紋與防閹割套件：降智/限流檢測、工具呼叫與視覺防丟圖探針、路由組拆解、線上參考庫、假串流協定稽核、液態玻璃主題、Codex 帳號池治理與 Webhook 推播。"
+      "en": "Minimalist Magpie-native model fingerprint & degradation suite: standard 3-round fingerprints, Ciallo / Dingdong quick probes, anti-nerf & popular capability probes, external relay testing, auto-monitoring & Codex pool governance.",
+      "zh": "极简 Magpie 原生风格模型指纹与降智检测套件：标准 3 轮模型指纹、Ciallo / 叮咚鸡快测、防阉割与热门专项评测、外部中转直测、定时巡检及 Codex 账号池自动治理。",
+      "zh-TW": "極簡 Magpie 原生風格模型指紋與降智檢測套件：標準 3 輪模型指紋、Ciallo / 叮咚雞快測、防閹割與熱門專項評測、外部中轉直測、定時巡檢及 Codex 帳號池自動治理。"
     },
     "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNiIgaGVpZ2h0PSIxNiIgdmlld0JveD0iMCAwIDE2IDE2Ij48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgwIDApIHNjYWxlKDEpIj48cGF0aCBkPSJNMS41IDVWM0ExLjUgMS41IDAgMCAxIDMgMS41aDJtNiAwaDJBMS41IDEuNSAwIDAgMSAxNC41IDN2Mm0wIDZ2MmExLjUgMS41IDAgMCAxLTEuNSAxLjVoLTJtLTYgMEgzQTEuNSAxLjUgMCAwIDEgMS41IDEzdi0yIE00LjUgOGEzLjUgMy41IDAgMCAxIDcgMHEwIDEuOS0uNTUgMy4xIE02LjEgMTFRNi41NSA5LjUgNi41NSA4YTEuNDUgMS40NSAwIDAgMSAyLjkgMHEwIDIuMTUtLjkgNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMS4yMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjwvc3ZnPg==",
     "page": {

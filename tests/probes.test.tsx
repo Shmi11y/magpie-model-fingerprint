@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { startServer } from '../src/server';
+import { combined } from '../src/strategy';
 import { prompts, probeOutcome } from '../src/probes';
 import { defaultSettings, readSettings } from '../src/run-settings';
 import { requestsPerTarget, type Job, type ProbeMethod } from '../src/types';
@@ -23,6 +24,99 @@ test('Ciallo checks kaomoji, not ordinary emoji, punctuation or a repetition of 
     expect(probeOutcome('ciallo', s)).toBe('passed');
   for (const s of ['ciallo!', '你好 😊', 'Hello (world)!', 'Ciallo（你好）'])
     expect(probeOutcome('ciallo', s)).toBe('missed');
+});
+test('Dingdong checks for 大狗叫, merges with Ciallo into unified quick test, and MethodPicker categorizes methods', () => {
+  expect(prompts.dingdong).toBe('叮咚鸡');
+  expect(requestsPerTarget('quick')).toBe(2);
+  for (const s of ['大狗叫', '大狗叫！', '叮咚鸡，大狗叫，袋鼠鸡，小狗叫'])
+    expect(probeOutcome('dingdong', s)).toBe('passed');
+  for (const s of ['你好', '汪汪汪', '大狗', '小狗叫', '叮咚鸡'])
+    expect(probeOutcome('dingdong', s)).toBe('missed');
+
+  const quickPass = combined(
+    {
+      id: 'q-pass',
+      target: { model: 'codex/gpt-5.5', account: 'a1' },
+      api: 'responses',
+      state: 'completed',
+      strategy: 'quick',
+      steps: [
+        { method: 'ciallo', start: 0, count: 1, state: 'completed', verdict: { automatic: 'pending', reason: 'probe', probe: 'passed' } },
+        { method: 'dingdong', start: 1, count: 1, state: 'completed', verdict: { automatic: 'pending', reason: 'probe', probe: 'passed' } },
+      ],
+      samples: [],
+      provenance: [],
+      analysis: null,
+      error: null,
+    },
+    false,
+  );
+  expect(quickPass).toMatchObject({ automatic: 'normal', probe: 'passed' });
+
+  const quickDegraded = combined(
+    {
+      id: 'q-deg',
+      target: { model: 'codex/gpt-5.5', account: 'a1' },
+      api: 'responses',
+      state: 'completed',
+      strategy: 'quick',
+      steps: [
+        { method: 'ciallo', start: 0, count: 1, state: 'completed', verdict: { automatic: 'pending', reason: 'probe', probe: 'passed' } },
+        { method: 'dingdong', start: 1, count: 1, state: 'completed', verdict: { automatic: 'degraded', reason: 'probe', probe: 'missed' } },
+      ],
+      samples: [],
+      provenance: [],
+      analysis: null,
+      error: null,
+    },
+    false,
+  );
+  expect(quickDegraded).toMatchObject({ automatic: 'degraded', probe: 'missed' });
+
+  const pickerHtml = renderToStaticMarkup(
+    <MethodPicker method="fingerprint" locale="zh-Hans" onChange={() => {}} />,
+  );
+  expect(pickerHtml).toContain('模型指纹');
+  expect(pickerHtml).toContain('快速测试');
+  expect(pickerHtml).toContain('专项评测');
+  expect(pickerHtml).not.toContain('自由组合');
+  expect(pickerHtml).not.toContain('智能检测');
+
+  const passBadge = renderToStaticMarkup(
+    <VerdictBadge
+      method="quick"
+      locale="zh-Hans"
+      verdict={{ automatic: 'normal', reason: 'probe', probe: 'passed' }}
+    />,
+  );
+  expect(passBadge).toContain('快测正常');
+  const missBadge = renderToStaticMarkup(
+    <VerdictBadge
+      method="quick"
+      locale="zh-Hans"
+      verdict={{ automatic: 'degraded', reason: 'probe', probe: 'missed' }}
+    />,
+  );
+  expect(missBadge).toContain('疑似降智');
+
+  const replyHtml = renderToStaticMarkup(
+    <ProbeReply
+      locale="zh-Hans"
+      result={{
+        id: 'dd-1',
+        target: { model: 'codex/gpt-5.5', account: 'a1' },
+        api: 'responses',
+        state: 'completed',
+        probeMethod: 'dingdong',
+        samples: [{ state: 'complete', text: '大狗叫', raw_text: '大狗叫', count: 0, expected_count: 0, first_byte_ms: 100, response_model: 'gpt-5.5', response_id: 'r1', error: null }],
+        provenance: [],
+        analysis: null,
+        error: null,
+        verdict: { automatic: 'pending', reason: 'probe', probe: 'passed' },
+      }}
+    />,
+  );
+  expect(replyHtml).toContain('检出「大狗叫」');
 });
 test('fixed puzzle answer and single line JSON are checked independently', () => {
   expect(probeOutcome('carwash', '开车。')).toBe('passed');
@@ -69,9 +163,13 @@ test('old plans remain fingerprint tests and selectors show relative usage', () 
     const html = renderToStaticMarkup(
       <MethodPicker method={method} locale="zh-Hans" onChange={() => {}} />,
     );
-    expect(html).toContain('1 次请求');
-    expect(html).toContain('预计消耗');
-    if (method === 'ciallo') expect(html).toContain('极低');
+    if (method === 'ciallo' || method === 'dingdong') {
+      expect(html).toContain('快速测试');
+      expect(html).toContain('极低');
+    } else {
+      expect(html).toContain('1 次请求');
+      expect(html).toContain('预计消耗');
+    }
   }
 });
 test('manual, all-account and schedule flows use one fresh pinned chat per target without a reference bank', async () => {

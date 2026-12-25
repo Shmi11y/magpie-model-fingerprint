@@ -17,7 +17,7 @@ export function selectMethod(settings: RunSettings, method: TestMethod): RunSett
     ...settings,
     method,
     ...(method === 'combo' && !settings.selectedTests
-      ? { selectedTests: ['ice', 'trace'] as SingleMethod[] }
+      ? { selectedTests: ['toolcall', 'vision'] as SingleMethod[] }
       : {}),
     ...(method === 'custom' && !settings.question
       ? { question: { prompt: '', answer: '', rule: 'exact' as const } }
@@ -51,10 +51,12 @@ export function StrategyOptions({
   settings,
   change,
   locale,
+  hideLimits = false,
 }: {
   settings: RunSettings;
   change: (s: RunSettings) => void;
   locale: Locale;
+  hideLimits?: boolean;
 }) {
   const t = (cn: string, en: string, tw = cn) =>
     locale === 'en' ? en : locale === 'zh-Hant' ? tw : cn;
@@ -71,12 +73,9 @@ export function StrategyOptions({
   };
   const valid = strategyError(settings);
   const groups: [string, SingleMethod[]][] = [
-    [t('极速', 'Quick', '極速'), ['ciallo']],
-    [t('防阉割', 'Capabilities', '防閹割'), ['toolcall', 'vision']],
-    [t('基础', 'Basic', '基礎'), ['carwash', 'ice', 'liars', 'format']],
-    [t('推理', 'Reasoning'), ['candy', 'math', 'trace', 'zebra']],
-    [t('深度', 'Deep'), ['fingerprint', 'ledger', 'schedule', 'pelican', 'animation']],
-    [t('自定义', 'Custom', '自訂'), ['custom']],
+    [t('快测', 'Quick', '快測'), ['ciallo', 'dingdong']],
+    [t('防阉割', 'Anti-nerf', '防閹割'), ['toolcall', 'vision']],
+    [t('深度与热门', 'Deep & Popular', '深度與熱門'), ['fingerprint', 'candy', 'pelican', 'animation', 'custom']],
   ];
   return (
     <div className="strategy-settings">
@@ -199,6 +198,7 @@ export function StrategyOptions({
           )}
         </div>
       )}
+      {!hideLimits && (
       <details className="strategy-limits">
         <summary>
           {t('额度与复核', 'Budget & audits', '額度與複核')} ·{' '}
@@ -246,6 +246,7 @@ export function StrategyOptions({
           )}
         </small>
       </details>
+      )}
       {valid && <small role="alert">{valid}</small>}
     </div>
   );
