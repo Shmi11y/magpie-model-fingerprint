@@ -8,6 +8,7 @@ export interface MonitorPolicy {
   start: string;
   end: string;
   alerts: boolean;
+  desktopNotify?: boolean;
   recheck?: boolean;
   quotaRecheck?: boolean;
   maxAgeHours?: number;
@@ -26,6 +27,7 @@ export const defaults: MonitorPolicy = {
   start: '00:00',
   end: '00:00',
   alerts: true,
+  desktopNotify: false,
   recheck: false,
   quotaRecheck: false,
   maxAgeHours: 0,
@@ -63,6 +65,7 @@ export function readPolicy(input: unknown): MonitorPolicy {
     start,
     end,
     alerts,
+    desktopNotify,
     recheck,
     quotaRecheck,
     maxAgeHours,
@@ -92,6 +95,7 @@ export function readPolicy(input: unknown): MonitorPolicy {
     !clock(start) ||
     !clock(end) ||
     typeof alerts !== 'boolean' ||
+    typeof desktopNotify !== 'boolean' ||
     typeof recheck !== 'boolean' ||
     typeof quotaRecheck !== 'boolean' ||
     typeof maxAgeHours !== 'number' ||
@@ -116,6 +120,7 @@ export function readPolicy(input: unknown): MonitorPolicy {
     start,
     end,
     alerts,
+    desktopNotify,
     recheck,
     quotaRecheck,
     maxAgeHours,

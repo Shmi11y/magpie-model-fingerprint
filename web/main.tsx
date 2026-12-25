@@ -1371,6 +1371,16 @@ function App() {
                     return { ok: false, error: e instanceof Error ? e.message : String(e) };
                   }
                 }}
+                onTestDesktop={async () => {
+                  try {
+                    return await api<{ ok: boolean; error?: string }>('api/notify-test', {
+                      method: 'POST',
+                      body: JSON.stringify({ desktop: true }),
+                    });
+                  } catch (e) {
+                    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+                  }
+                }}
               />
             </div>
           </div>
@@ -2737,7 +2747,7 @@ function ResultRow({
               <div className="fp-conclusion-main">
                 <div className="fp-conclusion-title">
                   <i aria-hidden="true" />
-                  <strong>{conclusionLabel(conclusion.kind, t.locale)}</strong>
+                  <strong>{conclusionLabel(conclusion.kind, t.locale, conclusion.dateDetail)}</strong>
                   {r.escalatedFrom && (
                     <span className="proto-pill">
                       {localize(t, '已自升级 1→3 轮', '已自升級 1→3 輪', 'Escalated 1→3')}
@@ -3428,6 +3438,45 @@ function About({
 }) {
   const [copied, setCopied] = useState('');
   const [copyFailed, setCopyFailed] = useState('');
+  const [checkingVer, setCheckingVer] = useState(false);
+  const [verMsg, setVerMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const checkUpdate = async () => {
+    setCheckingVer(true);
+    setVerMsg(null);
+    try {
+      const res = await api<{
+        current: string;
+        latest?: string;
+        hasUpdate: boolean;
+        error?: string;
+      }>('api/version-check');
+      if (res.error) {
+        setVerMsg({
+          ok: false,
+          text: localize(t, `检查失败：${res.error}`, `檢查失敗：${res.error}`, `Check failed: ${res.error}`),
+        });
+      } else if (res.hasUpdate && res.latest) {
+        setVerMsg({
+          ok: true,
+          text: localize(
+            t,
+            `发现新版本 v${res.latest}`,
+            `發現新版本 v${res.latest}`,
+            `Update available: v${res.latest}`,
+          ),
+        });
+      } else {
+        setVerMsg({
+          ok: true,
+          text: localize(t, '已是最新版本', '已是最新版本', 'Up to date'),
+        });
+      }
+    } catch (e) {
+      setVerMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setCheckingVer(false);
+    }
+  };
   const links = [
     {
       label: localize(t, '版本与更新记录', '版本與更新記錄', 'Releases'),
@@ -3516,9 +3565,9 @@ function About({
             <p>
               {localize(
                 t,
-                '通过模型指纹、Ciallo / 叮咚鸡快测与防阉割专项评测识别降智与限流，并自动维护本机 Codex 备注、排序与隔离。',
-                '透過模型指紋、Ciallo / 叮咚雞快測與防閹割專項評測識別降智與限流，並自動維護本機 Codex 備註、排序與隔離。',
-                'Detect degradation and rate-limits via model fingerprints, Ciallo / Dingdong quick probes, and capability checks with automatic Codex sync.',
+                '通过模型指纹（支持日期版本细分）、Ciallo / 叮咚鸡快测与防阉割专项评测识别降智与限流，支持系统桌面弹窗与 Webhook 独立提醒、全链路脱敏及本机 Codex 备注、排序与隔离。',
+                '透過模型指紋（支援日期版本細分）、Ciallo / 叮咚雞快測與防閹割專項評測識別降智與限流，支援系統桌面彈窗與 Webhook 獨立提醒、全鏈路脫敏及本機 Codex 備註、排序與隔離。',
+                'Detect degradation and rate-limits via model fingerprints (with date-snapshot precision), Ciallo / Dingdong quick probes, and capability checks, with desktop/Webhook alerts, secret scrubbing, and Codex sync.',
               )}
             </p>
           </div>
@@ -3528,6 +3577,21 @@ function About({
               {boot?.demo ? t.demo : ready ? t.ready : t.offline}
             </span>
             <code className="about-ver-pill">v{version}</code>
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={checkingVer}
+              onClick={() => void checkUpdate()}
+            >
+              {checkingVer
+                ? localize(t, '检查中…', '檢查中…', 'Checking…')
+                : localize(t, '检查更新', '檢查更新', 'Check updates')}
+            </button>
+            {verMsg && (
+              <span className={'about-bank-status' + (verMsg.ok ? ' ok' : ' bad')} role="status">
+                {verMsg.text}
+              </span>
+            )}
           </div>
         </div>
         <div className="about-bank-strip">

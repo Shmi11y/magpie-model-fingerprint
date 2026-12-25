@@ -2,6 +2,10 @@
 
 The committed distribution bundles the following MIT-licensed software. Reference data is downloaded separately from lm-detector and retains its upstream provenance.
 
+## Third-party design acknowledgements
+
+Selected UX and safety ideas—such as date-suffix snapshot verdict refinement, cross-platform native desktop alerts with independent per-channel retry cooldowns, secret-scrubbing patterns, and explicit npm version checks—were independently re-implemented for this plugin's architecture after reviewing [MyRemme/magpie-fingerprint](https://github.com/MyRemme/magpie-fingerprint) (MIT License).
+
 ## lmfpd-sdk 0.2.0
 
 ```text

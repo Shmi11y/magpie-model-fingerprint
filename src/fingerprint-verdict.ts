@@ -1,17 +1,24 @@
 import type { Analysis, Job, TargetResult } from './types';
 import { auditProtocol, crossCheck, type ProtocolAudit } from './protocol-audit';
+import { stripSecrets } from './secrets';
 
 export type FingerprintConclusionKind =
   | 'match'
+  | 'version-mismatch'
   | 'family-downgrade'
   | 'cross-family'
   | 'out-of-bank'
   | 'insufficient'
   | 'not-model';
 
+export type FingerprintDateDetail = 'dated-variant' | 'version-diff' | 'missing-date';
+
 export interface FingerprintConclusion {
   kind: FingerprintConclusionKind;
+  dateDetail?: FingerprintDateDetail;
   targetStem: string;
+  targetDate?: string | null;
+  top1Date?: string | null;
   top1?: { model: string; family: string; probability: number | null; score: number };
   top2?: { model: string; family: string; probability: number | null; score: number };
   /** Top-1 minus Top-2 in percentage points when calibrated, else score difference. */
@@ -22,12 +29,44 @@ export interface FingerprintConclusion {
   cross: ReturnType<typeof crossCheck>;
 }
 
+/** Extract a trailing date snapshot suffix (YYYY-MM-DD, YYYYMMDD, or valid -MMDD) if present. */
+export function extractDateSuffix(raw: string): string | null {
+  const leaf = raw.trim().toLowerCase().split('/').at(-1) ?? '';
+  const ymdDash = /-(20\d{2})-(\d{2})-(\d{2})$/.exec(leaf);
+  if (ymdDash) {
+    const mm = Number(ymdDash[2]);
+    const dd = Number(ymdDash[3]);
+    if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) return `${ymdDash[1]}${ymdDash[2]}${ymdDash[3]}`;
+  }
+  const ymd = /[-:@](20\d{2})(\d{2})(\d{2})$/.exec(leaf);
+  if (ymd) {
+    const mm = Number(ymd[2]);
+    const dd = Number(ymd[3]);
+    if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) return `${ymd[1]}${ymd[2]}${ymd[3]}`;
+  }
+  const mmdd = /-(\d{2})(\d{2})$/.exec(leaf);
+  if (mmdd) {
+    const mm = Number(mmdd[1]);
+    const dd = Number(mmdd[2]);
+    if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) return `${mmdd[1]}${mmdd[2]}`;
+  }
+  return null;
+}
+
+function datesEquivalent(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.length === 8 && b.length === 4) return a.slice(4) === b;
+  if (a.length === 4 && b.length === 8) return b.slice(4) === a;
+  return false;
+}
+
 /** Normalize a model ID to compare across provider prefixes and date suffixes. */
 export function normalizeModelStem(raw: string): string {
   const leaf = raw.trim().toLowerCase().split('/').at(-1) ?? '';
   return leaf
     .replace(/-(?:20\d{2}-?\d{2}-?\d{2}|v\d{4}|latest)$/i, '')
     .replace(/[:@]?\d{8}$/, '')
+    .replace(/-(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/, '')
     .replace(/\s+/g, '-');
 }
 
@@ -92,6 +131,9 @@ export function buildFingerprintConclusion(
   const { margin, marginUnit } = computeMargin(analysis);
 
   let kind: FingerprintConclusionKind;
+  let dateDetail: FingerprintDateDetail | undefined;
+  const targetDate = extractDateSuffix(r.target.model);
+  const top1Date = top1 ? extractDateSuffix(top1.model || top1.display_name || '') : null;
   if (analysis.decision === 'not_model') {
     kind = 'not-model';
   } else if (analysis.decision === 'unscorable' || !top1 || analysis.used_outputs === 0) {
@@ -104,7 +146,23 @@ export function buildFingerprintConclusion(
     const targetFam = modelFamilyHint(targetStem);
     const topFam = (top1.family || '').toLowerCase() || modelFamilyHint(topStem);
     if (stemsMatch(topStem, targetStem) || stemsMatch(displayStem, targetStem)) {
-      kind = 'match';
+      const bankHasDatedSibling = Boolean(
+        bankModels?.some(
+          (m) => stemsMatch(normalizeModelStem(m), targetStem) && extractDateSuffix(m),
+        ),
+      );
+      if (!targetDate && top1Date) {
+        kind = 'match';
+        dateDetail = 'dated-variant';
+      } else if (targetDate && top1Date && !datesEquivalent(targetDate, top1Date)) {
+        kind = 'version-mismatch';
+        dateDetail = 'version-diff';
+      } else if (targetDate && !top1Date && bankHasDatedSibling) {
+        kind = 'insufficient';
+        dateDetail = 'missing-date';
+      } else {
+        kind = 'match';
+      }
     } else if (targetFam && topFam && (topFam.includes(targetFam) || targetFam.includes(topFam))) {
       kind = 'family-downgrade';
     } else if (topFam && targetFam) {
@@ -117,7 +175,10 @@ export function buildFingerprintConclusion(
   const cross = crossCheck(kind, protocol);
   return {
     kind,
+    ...(dateDetail ? { dateDetail } : {}),
     targetStem,
+    targetDate,
+    top1Date,
     ...(top1
       ? {
           top1: {
@@ -149,9 +210,25 @@ export function buildFingerprintConclusion(
 export function conclusionLabel(
   kind: FingerprintConclusionKind,
   locale: 'zh-Hans' | 'zh-Hant' | 'en',
+  dateDetail?: FingerprintDateDetail,
 ): string {
+  if (kind === 'match' && dateDetail === 'dated-variant') {
+    return locale === 'en'
+      ? 'Matches model (dated snapshot)'
+      : locale === 'zh-Hant'
+        ? '型號一致（識別到日期版本）'
+        : '型号一致（识别到日期版本）';
+  }
+  if (kind === 'insufficient' && dateDetail === 'missing-date') {
+    return locale === 'en'
+      ? 'Insufficient evidence (snapshot undated)'
+      : locale === 'zh-Hant'
+        ? '證據不足（未區分日期快照）'
+        : '证据不足（未区分日期快照）';
+  }
   const map: Record<FingerprintConclusionKind, [string, string, string]> = {
     match: ['指纹一致', '指紋一致', 'Matches claimed model'],
+    'version-mismatch': ['版本差异（同型号不同日期）', '版本差異（同型號不同日期）', 'Date snapshot mismatch'],
     'family-downgrade': ['同家族异型号（疑似降级/变体）', '同家族異型號（疑似降級/變體）', 'Same family, different model'],
     'cross-family': ['跨家族不符（疑似替换）', '跨家族不符（疑似替換）', 'Cross-family mismatch'],
     'out-of-bank': ['库外模型（仅供参考）', '庫外模型（僅供參考）', 'Out of reference bank'],
@@ -168,7 +245,7 @@ export function buildSummaryText(
   c: FingerprintConclusion,
   locale: 'zh-Hans' | 'zh-Hant' | 'en',
 ): string {
-  const title = conclusionLabel(c.kind, locale);
+  const title = conclusionLabel(c.kind, locale, c.dateDetail);
   const top1Text = c.top1
     ? `${c.top1.model}${c.top1.probability != null ? ` (${(c.top1.probability * 100).toFixed(1)}%)` : ` (score ${c.top1.score.toFixed(3)})`}`
     : '—';
@@ -185,12 +262,14 @@ export function buildSummaryText(
   const bank = job.bank.builtAt ? job.bank.builtAt.slice(0, 10) : '—';
   const proto = `${c.protocol.score}/100`;
   const resp = r.samples.map((s) => s.response_model).filter(Boolean)[0] ?? '—';
-  return [
-    `[模型指纹] ${title}`,
-    `${locale === 'en' ? 'Target' : '声称模型'}: ${target}`,
-    `${locale === 'en' ? 'Source' : '来源/账号'}: ${source}`,
-    `Top-1: ${top1Text}${marginText}`,
-    `${locale === 'en' ? 'Protocol' : '协议审计'}: ${proto} | resp: ${resp}`,
-    `${locale === 'en' ? 'Samples' : '有效样本'}: ${r.analysis?.used_outputs ?? 0}/${r.samples.length} | ${locale === 'en' ? 'Bank' : '参考库'}: ${bank}`,
-  ].join('\n');
+  return stripSecrets(
+    [
+      `[模型指纹] ${title}`,
+      `${locale === 'en' ? 'Target' : '声称模型'}: ${target}`,
+      `${locale === 'en' ? 'Source' : '来源/账号'}: ${source}`,
+      `Top-1: ${top1Text}${marginText}`,
+      `${locale === 'en' ? 'Protocol' : '协议审计'}: ${proto} | resp: ${resp}`,
+      `${locale === 'en' ? 'Samples' : '有效样本'}: ${r.analysis?.used_outputs ?? 0}/${r.samples.length} | ${locale === 'en' ? 'Bank' : '参考库'}: ${bank}`,
+    ].join('\n'),
+  );
 }

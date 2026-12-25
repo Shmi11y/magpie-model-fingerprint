@@ -1,4 +1,5 @@
 import { isValidWebhookUrl } from './monitor-policy';
+import { stripSecrets } from './secrets';
 import type { Job, MonitorStatus } from './types';
 
 export type StatusChange = NonNullable<Job['changes']>[number];
@@ -106,14 +107,16 @@ export async function sendWebhook(
     return { ok: false, error: '无效的推送地址（需使用 https:// 或本机 http://）' };
   }
   const format = detectWebhookFormat(clean);
-  const text = `${payload.title}\n${payload.body}`;
+  const safeTitle = stripSecrets(payload.title);
+  const safeBody = stripSecrets(payload.body);
+  const text = `${safeTitle}\n${safeBody}`;
   let init: RequestInit;
   if (format === 'ntfy') {
     init = {
       method: 'POST',
       headers: {
         'content-type': 'text/plain; charset=utf-8',
-        title: payload.title.replace(/[^\x20-\x7e]/g, '') || 'Magpie Fingerprint',
+        title: safeTitle.replace(/[^\x20-\x7e]/g, '') || 'Magpie Fingerprint',
       },
       body: text,
     };
@@ -122,8 +125,8 @@ export async function sendWebhook(
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        title: payload.title,
-        body: payload.body,
+        title: safeTitle,
+        body: safeBody,
         group: 'Magpie Fingerprint',
       }),
     };
@@ -151,8 +154,8 @@ export async function sendWebhook(
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         event: 'fingerprint.status_change',
-        title: payload.title,
-        body: payload.body,
+        title: safeTitle,
+        body: safeBody,
         changes: payload.changes ?? [],
         createdAt: new Date().toISOString(),
       }),

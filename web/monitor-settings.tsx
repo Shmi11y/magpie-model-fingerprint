@@ -47,6 +47,7 @@ export function MonitorSettings({
   locale,
   onAction,
   onTestWebhook,
+  onTestDesktop,
   requestsToday,
 }: {
   accounts: Account[];
@@ -57,6 +58,7 @@ export function MonitorSettings({
   locale: Locale;
   onAction: (action: MonitorAction) => Promise<boolean>;
   onTestWebhook?: (url: string) => Promise<{ ok: boolean; error?: string }>;
+  onTestDesktop?: () => Promise<{ ok: boolean; error?: string }>;
   requestsToday?: number;
   initialDraft?: MonitorDraft;
   onDraft?: (draft: MonitorDraft) => Promise<void>;
@@ -690,14 +692,50 @@ export function MonitorSettings({
                     )}
                   </p>
                 </div>
-                <label className="policy-alert">
-                  <input
-                    type="checkbox"
-                    checked={policy.alerts}
-                    onChange={(e) => setLimits({ ...policy, alerts: e.target.checked })}
-                  />
-                  {tr('插件内提醒', '外掛內提醒', 'In-app alerts')}
-                </label>
+                <div className="mon-inline-checks">
+                  <label className="policy-alert">
+                    <input
+                      type="checkbox"
+                      checked={policy.alerts}
+                      onChange={(e) => setLimits({ ...policy, alerts: e.target.checked })}
+                    />
+                    {tr('插件内提醒', '外掛內提醒', 'In-app alerts')}
+                  </label>
+                  <label className="policy-alert">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(policy.desktopNotify)}
+                      onChange={(e) => setLimits({ ...policy, desktopNotify: e.target.checked })}
+                    />
+                    {tr('系统桌面弹窗', '系統桌面彈窗', 'Desktop alerts')}
+                  </label>
+                  {onTestDesktop && policy.desktopNotify && (
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      disabled={testingHook}
+                      onClick={async () => {
+                        setTestingHook(true);
+                        setHookStatus(null);
+                        try {
+                          const res = await onTestDesktop();
+                          setHookStatus({
+                            ok: res.ok,
+                            text: res.ok
+                              ? tr('桌面弹窗已发送', '桌面彈窗已發送', 'Desktop alert sent')
+                              : res.error || tr('弹窗失败', '彈窗失敗', 'Failed'),
+                          });
+                        } catch (e) {
+                          setHookStatus({ ok: false, text: String(e) });
+                        } finally {
+                          setTestingHook(false);
+                        }
+                      }}
+                    >
+                      {tr('测试弹窗', '測試彈窗', 'Test popup')}
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="webhook-row">
                 <input

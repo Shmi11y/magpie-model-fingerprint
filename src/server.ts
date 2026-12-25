@@ -17,6 +17,8 @@ import {
   isQuietWindow,
   sendWebhook,
 } from './notify';
+import { ChannelCooldown, sendDesktopNotification } from './desktop-notify';
+import { checkLatestVersion } from './version-check';
 import { Badges } from './badges';
 import { Gateway, accountHeader } from './gateway';
 import { executeStrategy } from './strategy';
@@ -112,6 +114,7 @@ export async function startServer(input: Options = {}) {
   const active = new Map<string, AbortController>();
   const tickets = new Map<string, SampleTicket>();
   const externalRoutes = new Map<string, ExternalRoute>();
+  const notifyCooldown = new ChannelCooldown();
   const listeners = new Map<string, Set<(job: Job) => void>>();
   const cachePath = join(opt.dataDir, 'reference.bin');
   const localSource = opt.bankSource && !/^https?:\/\//i.test(opt.bankSource);
@@ -796,13 +799,47 @@ export async function startServer(input: Options = {}) {
         job.alert = 'unread';
       if (
         job.changes.length &&
-        activePolicy?.webhookUrl &&
         !opt.demo &&
-        !isQuietWindow(activePolicy.webhookQuietStart, activePolicy.webhookQuietEnd)
+        !isQuietWindow(activePolicy?.webhookQuietStart, activePolicy?.webhookQuietEnd)
       ) {
-        const pushChanges = filterWebhookChanges(job.changes, activePolicy.webhookOnlyDegrade);
+        const pushChanges = filterWebhookChanges(job.changes, activePolicy?.webhookOnlyDegrade);
         if (pushChanges.length) {
-          void sendWebhook(activePolicy.webhookUrl, buildChangeNotification(job, pushChanges));
+          const payload = buildChangeNotification(job, pushChanges);
+          const nowMs = Date.now();
+          if (activePolicy?.webhookUrl) {
+            const hookDue = pushChanges.filter((c) =>
+              notifyCooldown.eligible('webhook', c.resultId, c.to, nowMs),
+            );
+            if (hookDue.length) {
+              const hookPayload =
+                hookDue.length === pushChanges.length
+                  ? payload
+                  : buildChangeNotification(job, hookDue);
+              void sendWebhook(activePolicy.webhookUrl, hookPayload).then((res) => {
+                const doneAt = Date.now();
+                for (const c of hookDue) {
+                  notifyCooldown.record('webhook', c.resultId, c.to, res.ok, doneAt);
+                }
+              });
+            }
+          }
+          if (activePolicy?.desktopNotify) {
+            const deskDue = pushChanges.filter((c) =>
+              notifyCooldown.eligible('desktop', c.resultId, c.to, nowMs),
+            );
+            if (deskDue.length) {
+              const deskPayload =
+                deskDue.length === pushChanges.length
+                  ? payload
+                  : buildChangeNotification(job, deskDue);
+              void sendDesktopNotification(deskPayload).then((res) => {
+                const doneAt = Date.now();
+                for (const c of deskDue) {
+                  notifyCooldown.record('desktop', c.resultId, c.to, res.ok, doneAt);
+                }
+              });
+            }
+          }
         }
       }
       // Publish completion after releasing the run, and queue its final write
@@ -1472,14 +1509,27 @@ export async function startServer(input: Options = {}) {
                 },
                 error ? 503 : 200,
               );
+            } else if (path === '/api/version-check' && req.method === 'GET') {
+              response = json(await checkLatestVersion(VERSION));
             } else if (path === '/api/notify-test' && req.method === 'POST') {
-              const body = JSON.parse(await boundedText(req, 4096)) as { url?: string } | null;
-              const targetUrl = typeof body?.url === 'string' ? body.url.trim() : '';
-              const res = await sendWebhook(targetUrl, {
-                title: 'Magpie 模型指纹 · 测试推送',
-                body: '这是一条来自 Magpie Model Fingerprint 的状态推送测试消息。',
-              });
-              response = json(res, res.ok ? 200 : 400);
+              const body = JSON.parse(await boundedText(req, 4096)) as {
+                url?: string;
+                desktop?: boolean;
+              } | null;
+              if (body?.desktop) {
+                const res = await sendDesktopNotification({
+                  title: 'Magpie 模型指纹 · 桌面提醒测试',
+                  body: '系统原生弹窗已就绪，检测发现异常时将在此提醒。',
+                });
+                response = json(res, res.ok ? 200 : 400);
+              } else {
+                const targetUrl = typeof body?.url === 'string' ? body.url.trim() : '';
+                const res = await sendWebhook(targetUrl, {
+                  title: 'Magpie 模型指纹 · 测试推送',
+                  body: '这是一条来自 Magpie Model Fingerprint 的状态推送测试消息。',
+                });
+                response = json(res, res.ok ? 200 : 400);
+              }
             } else if (path === '/api/codex-sync' && req.method === 'POST') {
               if (opt.demo) {
                 response = json({ ok: true, changed: false });

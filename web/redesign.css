@@ -2918,11 +2918,13 @@ body {
   background: color-mix(in srgb, #16a34a 7%, transparent);
 }
 .fp-conclusion.match .fp-conclusion-title > i { background: #16a34a; }
-.fp-conclusion.family-downgrade {
+.fp-conclusion.family-downgrade,
+.fp-conclusion.version-mismatch {
   border-color: color-mix(in srgb, #f59e0b 38%, var(--line));
   background: color-mix(in srgb, #f59e0b 8%, transparent);
 }
-.fp-conclusion.family-downgrade .fp-conclusion-title > i { background: #d97706; }
+.fp-conclusion.family-downgrade .fp-conclusion-title > i,
+.fp-conclusion.version-mismatch .fp-conclusion-title > i { background: #d97706; }
 .fp-conclusion.cross-family {
   border-color: color-mix(in srgb, #dc2626 38%, var(--line));
   background: color-mix(in srgb, #dc2626 8%, transparent);
