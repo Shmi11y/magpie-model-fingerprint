@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, mkdir, rename, unlink, access } from 'node:fs/promises';
-import { join, resolve, relative, isAbsolute, extname } from 'node:path';
+import { basename, join, resolve, relative, isAbsolute, extname } from 'node:path';
 import {
   DEFAULT_DATA_URLS,
   generateChallenges,
@@ -33,6 +33,16 @@ import { normalizeChatStream } from './sse';
 import { requestHeaders } from './request-headers';
 import { EXTERNAL_PROVIDER, parseExternal, type ExternalRoute } from './external';
 import { redactJobForExport } from './export-redact';
+import {
+  buildDiagnostics,
+  FeedbackStore,
+  remoteGetTicket,
+  remoteReplyTicket,
+  remoteSubmitFeedback,
+  resolveFeedbackUrl,
+  type FeedbackKind,
+  type FeedbackSource,
+} from './feedback';
 import {
   BANK_CHECK_INTERVAL_MS,
   BANK_RETRY_INTERVAL_MS,
@@ -106,6 +116,11 @@ export async function startServer(input: Options = {}) {
     join(opt.dataDir, opt.demo ? 'demo-request-counts.json' : 'request-counts.json'),
   );
   const badges = new Badges(join(opt.dataDir,opt.demo?'demo-badges.json':'account-badges.json'));
+  const feedbackStore = new FeedbackStore(
+    join(opt.dataDir, opt.demo ? 'demo-feedback-tickets.json' : 'feedback-tickets.json'),
+  );
+  const feedbackUrl = resolveFeedbackUrl(opt.feedbackUrl);
+  const ISSUES_NEW_URL = 'https://github.com/Shmi11y/magpie-model-fingerprint/issues/new';
   const local = new LocalData(opt.dataDir, !!opt.demo);
   const gateway = new Gateway(opt.gateway, opt.apiKey);
   const store = new Store(join(opt.dataDir, opt.demo ? 'demo-jobs' : 'jobs'));
@@ -1325,7 +1340,8 @@ export async function startServer(input: Options = {}) {
   }
 
   const uiDir =
-    opt.uiDir || resolve(import.meta.dir, import.meta.dir.endsWith('/src') ? '../dist/ui' : 'ui');
+    opt.uiDir ||
+    resolve(import.meta.dir, basename(import.meta.dir) === 'src' ? '../dist/ui' : 'ui');
   let server: ReturnType<typeof Bun.serve>;
   let initialized = Promise.resolve();
   try {
@@ -1659,6 +1675,119 @@ export async function startServer(input: Options = {}) {
               }
               if (count > 0) historyRevision++;
               response = json({ ok: true, count });
+            } else if (path === '/api/feedback' && req.method === 'GET') {
+              response = json({
+                configured: Boolean(feedbackUrl),
+                issuesUrl: ISSUES_NEW_URL,
+                tickets: await feedbackStore.listPublic(),
+              });
+            } else if (path === '/api/feedback/preview' && req.method === 'POST') {
+              const body = (JSON.parse(await boundedText(req, 16 * 1024)) ?? {}) as {
+                source?: FeedbackSource;
+                jobId?: string;
+                recentError?: string;
+              };
+              const lastJob = body.jobId
+                ? store.jobs.get(body.jobId)
+                : store.list().find((j) => isTerminal(j));
+              const bank = bankInfo();
+              const diagnostics = buildDiagnostics({
+                version: VERSION,
+                source: body.source === 'standalone' || body.source === 'web' ? body.source : 'magpie',
+                gatewayReachable: opt.demo || !catalogError,
+                bankBuiltAt: bank?.builtAt,
+                bankModelCount: bank?.modelCount,
+                lastJob,
+                recentError: typeof body.recentError === 'string' ? body.recentError : undefined,
+              });
+              response = json({ diagnostics });
+            } else if (path === '/api/feedback' && req.method === 'POST') {
+              if (!feedbackUrl) {
+                throw new RequestError('反馈后台尚未配置，请先复制脱敏诊断包或前往 GitHub 提交 Issue。', 503);
+              }
+              const body = (JSON.parse(await boundedText(req, 128 * 1024)) ?? {}) as {
+                kind?: FeedbackKind;
+                source?: FeedbackSource;
+                summary?: string;
+                description?: string;
+                contact?: string;
+                includeDiagnostics?: boolean;
+                consent?: boolean;
+                jobId?: string;
+                recentError?: string;
+              };
+              if (!body.consent) throw new RequestError('Please confirm upload consent first.', 400);
+              const kind: FeedbackKind =
+                body.kind === 'false_positive' || body.kind === 'suggestion' ? body.kind : 'bug';
+              const source: FeedbackSource =
+                body.source === 'standalone' || body.source === 'web' ? body.source : 'magpie';
+              const bank = bankInfo();
+              const lastJob = body.jobId
+                ? store.jobs.get(body.jobId)
+                : store.list().find((j) => isTerminal(j));
+              const diagnostics = body.includeDiagnostics
+                ? buildDiagnostics({
+                    version: VERSION,
+                    source,
+                    gatewayReachable: opt.demo || !catalogError,
+                    bankBuiltAt: bank?.builtAt,
+                    bankModelCount: bank?.modelCount,
+                    lastJob,
+                    recentError: typeof body.recentError === 'string' ? body.recentError : undefined,
+                  })
+                : undefined;
+              const created = await remoteSubmitFeedback(feedbackUrl, {
+                kind,
+                source,
+                version: VERSION,
+                platform: `${process.platform}-${process.arch}`,
+                summary: typeof body.summary === 'string' ? body.summary : '',
+                description: typeof body.description === 'string' ? body.description : '',
+                contact: typeof body.contact === 'string' ? body.contact : '',
+                diagnostics,
+              });
+              await feedbackStore.add({
+                code: created.ticketCode,
+                token: created.token,
+                kind,
+                status: created.status,
+                summary: (typeof body.summary === 'string' ? body.summary.trim() : '').slice(0, 120),
+                createdAt: created.createdAt,
+                updatedAt: created.createdAt,
+                messageCount: 0,
+              });
+              response = json({ ticketCode: created.ticketCode, status: created.status }, 201);
+            } else if (/^\/api\/feedback\/(FP-[A-Z0-9]{4}-[A-Z0-9]{4})(?:\/(reply))?$/.test(path)) {
+              const fm = path.match(/^\/api\/feedback\/(FP-[A-Z0-9]{4}-[A-Z0-9]{4})(?:\/(reply))?$/)!;
+              if (!feedbackUrl) throw new RequestError('Feedback backend is not configured.', 503);
+              const saved = await feedbackStore.get(fm[1]);
+              if (!saved) throw new RequestError('Ticket not found locally.', 404);
+              if (!fm[2] && req.method === 'GET') {
+                const detail = await remoteGetTicket(feedbackUrl, saved.code, saved.token);
+                await feedbackStore.patch(saved.code, {
+                  status: detail.ticket.status,
+                  updatedAt: detail.ticket.updatedAt,
+                  messageCount: detail.messages.length,
+                });
+                response = json(detail);
+              } else if (fm[2] === 'reply' && req.method === 'POST') {
+                const body = (JSON.parse(await boundedText(req, 16 * 1024)) ?? {}) as {
+                  body?: string;
+                };
+                const res = await remoteReplyTicket(
+                  feedbackUrl,
+                  saved.code,
+                  saved.token,
+                  typeof body.body === 'string' ? body.body : '',
+                );
+                await feedbackStore.patch(saved.code, {
+                  status: res.status,
+                  updatedAt: res.createdAt,
+                });
+                response = json(res, 201);
+              } else {
+                response = json({ error: 'Not found' }, 404);
+              }
             } else {
               const redrawMatch = path.match(
                 /^\/api\/jobs\/([\w-]+)\/results\/([\w-]+)\/samples\/(\d+)\/redraw$/,
@@ -1957,10 +2086,12 @@ export async function startServer(input: Options = {}) {
             const ownSources = [
               ...new Set([`http://${host}`, ...(uiOrigin ? [uiOrigin] : [])]),
             ].join(' ');
-            let html = await readFile(join(uiDir, 'index.html'), 'utf8').catch(
-              () =>
-                '<!doctype html><title>Build required</title><p>Run bun run build to create the Fingerprint interface.</p>',
-            );
+            let html =
+              opt.embeddedUi?.['/index.html']?.content ??
+              (await readFile(join(uiDir, 'index.html'), 'utf8').catch(
+                () =>
+                  '<!doctype html><title>Build required</title><p>Run bun run build to create the Fingerprint interface.</p>',
+              ));
             const boot = JSON.stringify({
               token,
               initialProvider: url.searchParams.get('provider') || '',
@@ -1986,6 +2117,19 @@ export async function startServer(input: Options = {}) {
             });
           }
           const decoded = decodeURIComponent(url.pathname);
+          const embeddedAsset = opt.embeddedUi?.[decoded];
+          if (embeddedAsset) {
+            const payload = embeddedAsset.base64
+              ? Buffer.from(embeddedAsset.content, 'base64')
+              : embeddedAsset.content;
+            return new Response(payload, {
+              headers: {
+                'content-type': embeddedAsset.mime,
+                'access-control-allow-origin': '*',
+                'x-content-type-options': 'nosniff',
+              },
+            });
+          }
           const file = resolve(uiDir, `.${decoded}`);
           // inside uiDir by the system's own separator: on Windows resolve
           // gives back slashes, and a check for "/" refused every asset

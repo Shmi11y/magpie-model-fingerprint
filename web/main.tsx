@@ -7,6 +7,7 @@ import {
   ArrowClockwise,
   ArrowSquareOut,
   CaretDown,
+  ChatCircleDots,
   Check,
   CheckCircle,
   CircleNotch,
@@ -69,6 +70,7 @@ import { useSlidingThumb } from './motion';
 import { copyText } from './clipboard';
 import { AccountVerdicts, VerdictBadge, VerdictEditor, VerdictEvidence } from './account-verdict';
 import { localeFor, type Locale } from './locale';
+import { FeedbackDialog } from './FeedbackDialog';
 import './vendor/magpie-ui.css';
 import './style.css';
 import './lab.css';
@@ -379,15 +381,19 @@ function App() {
   const [progressJobId, setProgressJobId] = useState<string>();
   const [progressOpen, setProgressOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [standaloneAuto, setStandaloneAuto] = useState(false);
+  const initializedStandalone = useRef(false);
   useEffect(() => {
-    if (!progressOpen && !aboutOpen) return;
+    if (!progressOpen && !aboutOpen && !feedbackOpen) return;
     const prevHtmlOverflow = document.documentElement.style.overflow;
     const prevBodyOverflow = document.body.style.overflow;
     document.documentElement.style.overflow = 'hidden';
     document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (aboutOpen) setAboutOpen(false);
+        if (feedbackOpen) setFeedbackOpen(false);
+        else if (aboutOpen) setAboutOpen(false);
         else setProgressOpen(false);
       }
     };
@@ -397,7 +403,7 @@ function App() {
       document.documentElement.style.overflow = prevHtmlOverflow;
       document.body.style.overflow = prevBodyOverflow;
     };
-  }, [progressOpen, aboutOpen]);
+  }, [progressOpen, aboutOpen, feedbackOpen]);
   const [focusAccount, setFocusAccount] = useState<{
     account: string;
     model?: string;
@@ -569,8 +575,19 @@ function App() {
         setAccountChoice('');
         setManualAccount('');
         setSection('accounts');
+        setError(b.gateway.error || '');
+      } else if (!embedded && !b.demo && !b.gateway.reachable) {
+        if (!initializedStandalone.current) {
+          initializedStandalone.current = true;
+          setStandaloneAuto(true);
+          setSourceMode('external');
+          setSection('manual');
+        }
+        setError('');
+      } else {
+        setStandaloneAuto(false);
+        setError(b.gateway.error || '');
       }
-      setError(b.gateway.error || '');
       if (!b.demo) void checkBank();
     } catch (e) {
       setError(String(e));
@@ -1262,6 +1279,20 @@ function App() {
           />
           {boot?.demo ? (
             <span className="badge">{t.demo}</span>
+          ) : standaloneAuto && !boot?.gateway.reachable ? (
+            <span
+              className="service-dot"
+              role="status"
+              title={localize(
+                t,
+                '未检测到 Magpie 网关，已自动切至独立模式（可直接测外部中转 / API 接口）',
+                '未偵測到 Magpie 閘道，已自動切換至獨立模式',
+                'Magpie gateway not detected; running in standalone mode for external endpoints',
+              )}
+            >
+              <i />
+              {localize(t, '独立模式', '獨立模式', 'Standalone')}
+            </span>
           ) : (
             <span className="service-dot" role="status">
               <i className={boot?.gateway.reachable ? '' : 'bad'} />
@@ -1286,6 +1317,15 @@ function App() {
             title={localize(t, '刷新', '重新整理', 'Refresh')}
           >
             <ArrowClockwise size={15} />
+          </button>
+          <button
+            type="button"
+            className={'icon icon-button' + (feedbackOpen ? ' is-on' : '')}
+            onClick={() => setFeedbackOpen(true)}
+            aria-label={localize(t, '问题反馈', '問題回饋', 'Feedback')}
+            title={localize(t, '问题反馈 / 查看回复', '問題回饋 / 查看回覆', 'Feedback & tickets')}
+          >
+            <ChatCircleDots size={15} />
           </button>
           <button
             type="button"
@@ -2250,6 +2290,15 @@ function App() {
           </aside>
         </div>
       )}
+      <FeedbackDialog
+        open={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+        tr={tr}
+        api={api}
+        standalone={standaloneAuto || (!embedded && !boot?.gateway.reachable)}
+        recentError={error || undefined}
+        lastJobId={job?.id || history[0]?.id}
+      />
       {aboutOpen && (
         <div
           className="fp-modal-backdrop"

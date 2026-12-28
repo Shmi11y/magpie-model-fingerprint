@@ -1,10 +1,13 @@
 {
   "name": "magpie-model-fingerprint",
-  "version": "2.1.1",
-  "description": "Magpie 模型指纹 (Model Fingerprint) · 一键测出模型是否降智与真实型号，自动给 Codex 打标排序、隔离异常号；内置快测、专项评测与定时巡检。",
+  "version": "2.2.0",
+  "description": "Magpie 模型指纹 (Model Fingerprint) · 一键测出模型是否降智与真实型号，自动给 Codex 打标排序、隔离异常号；支持脱离 Magpie 独立运行与脱敏反馈互动。",
   "type": "module",
   "license": "MIT",
   "main": "dist/plugin.js",
+  "bin": {
+    "model-fingerprint": "./dist/cli.js"
+  },
   "files": [
     "dist",
     "page",
@@ -21,6 +24,7 @@
     "dev": "bun --watch src/cli.ts",
     "start": "bun src/cli.ts",
     "build": "bun scripts/build.ts",
+    "build:exe": "bun scripts/build-exe.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "check": "bun run typecheck && bun run test && bun run build",

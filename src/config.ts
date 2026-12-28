@@ -11,10 +11,16 @@ export interface Options {
   bankSource?: string;
   demo?: boolean;
   uiDir?: string;
+  feedbackUrl?: string;
+  standalone?: boolean;
+  embeddedUi?: Record<string, { mime: string; content: string; base64?: boolean }>;
 }
 export function options(
   input: Options = {},
-): Required<Omit<Options, 'bankSource' | 'uiDir'>> & Pick<Options, 'bankSource' | 'uiDir'> {
+): Required<
+  Omit<Options, 'bankSource' | 'uiDir' | 'feedbackUrl' | 'standalone' | 'embeddedUi'>
+> &
+  Pick<Options, 'bankSource' | 'uiDir' | 'feedbackUrl' | 'standalone' | 'embeddedUi'> {
   const addr = process.env.MAGPIE_ADDR?.replace(/^(0\.0\.0\.0|\[::\]):/, '127.0.0.1:');
   const gateway = (
     input.gateway ||
@@ -35,6 +41,14 @@ export function options(
     );
   const port = input.port ?? Number(process.env.MAGPIE_FINGERPRINT_PORT || DEFAULT_PORT);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid service port.');
+  const rawFeedback = (input.feedbackUrl ?? process.env.MAGPIE_FINGERPRINT_FEEDBACK_URL ?? '').trim();
+  const feedbackUrl = rawFeedback ? rawFeedback.replace(/\/+$/, '') : undefined;
+  if (feedbackUrl) {
+    const fb = new URL(feedbackUrl);
+    if (!['http:', 'https:'].includes(fb.protocol) || fb.username || fb.password || fb.search || fb.hash)
+      throw new Error('Feedback URL must be an HTTP(S) URL without credentials, query or fragment.');
+  }
+  const standalone = input.standalone ?? false;
   return {
     syncAliases: input.syncAliases === true,
     port,
@@ -43,10 +57,19 @@ export function options(
     dataDir:
       input.dataDir ||
       process.env.MAGPIE_FINGERPRINT_DATA_DIR ||
-      join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'magpie', 'model-fingerprint'),
+      (standalone
+        ? join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'model-fingerprint')
+        : join(
+            process.env.XDG_CONFIG_HOME || join(homedir(), '.config'),
+            'magpie',
+            'model-fingerprint',
+          )),
     bankSource: input.bankSource || process.env.MAGPIE_FINGERPRINT_BANK_SOURCE,
     demo: input.demo ?? false,
     uiDir: input.uiDir,
+    feedbackUrl,
+    standalone,
+    embeddedUi: input.embeddedUi,
   };
 }
 

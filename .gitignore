@@ -8,3 +8,7 @@ coverage/
 *.log
 playwright-report/
 test-results/
+dist-bin/
+.cloudflare/
+*.secrets
+.standalone-entry.tmp.ts
