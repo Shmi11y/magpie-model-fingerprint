@@ -61,7 +61,7 @@ export function probeOutcome(
     return face.test(text) ? 'passed' : 'missed';
   }
   if (method === 'dingdong') {
-    return text.includes('大狗叫') ? 'passed' : 'missed';
+    return text.includes('大') && text.includes('狗') && text.includes('叫') ? 'passed' : 'missed';
   }
   if (!['carwash', 'candy', 'format'].includes(method))
     return gradeReply(method, reply)?.score === 100 ? 'passed' : 'missed';

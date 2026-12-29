@@ -64,7 +64,7 @@ function statusLabel(locale: Locale, status: VerdictStatus, failure?: FailureKin
   return translate(locale, hans, hant, en);
 }
 
-function reasonLabel(locale: Locale, verdict: AccountVerdict) {
+function reasonLabel(locale: Locale, verdict: AccountVerdict, method?: TestMethod) {
   if (verdict.sampleLeaders && verdict.reason === 'different')
     return translate(
       locale,
@@ -79,13 +79,28 @@ function reasonLabel(locale: Locale, verdict: AccountVerdict) {
       '三條指紋均符合。',
       'All three fingerprints matched.',
     );
-  if (verdict.reason === 'probe' && verdict.automatic === 'degraded')
+  if (verdict.reason === 'probe' && verdict.automatic === 'degraded') {
+    if (method === 'dingdong')
+      return translate(
+        locale,
+        '叮咚鸡快测回复未同时包含「大」「狗」「叫」三个字，判定为疑似降智。',
+        '叮咚雞快測回覆未同時包含「大」「狗」「叫」三個字，判定為疑似降智。',
+        'Dingdong reply did not contain all three characters 大/狗/叫; flagged as suspected degradation.',
+      );
+    if (method === 'quick')
+      return translate(
+        locale,
+        '快速测试回复未命中预期特征（颜文字或「大」「狗」「叫」），判定为疑似降智。',
+        '快速測試回覆未命中預期特徵（顏文字或「大」「狗」「叫」），判定為疑似降智。',
+        'Quick check reply missed expected pattern (kaomoji or 大/狗/叫); flagged as suspected degradation.',
+      );
     return translate(
       locale,
       'Ciallo 快测回复不含颜文字，判定为疑似降智。',
       'Ciallo 快測回覆不含顏文字，判定為疑似降智。',
       'Ciallo reply contained no kaomoji; flagged as suspected degradation.',
     );
+  }
   if (verdict.failure) return failureHints(locale)[verdict.failure];
   const reasons = {
     combined: [
@@ -162,7 +177,7 @@ export function VerdictBadge({
     return (
       <span
         className={'verdict-badge ' + (verdict.probe === 'passed' ? 'passed' : 'degraded')}
-        title={reasonLabel(locale, verdict)}
+        title={reasonLabel(locale, verdict, method)}
       >
         {verdict.probe === 'passed'
           ? translate(locale, '快测正常', '快測正常', 'Quick check passed')
@@ -171,14 +186,14 @@ export function VerdictBadge({
     );
   if (verdict.probe && !verdict.override)
     return (
-      <span className={'verdict-badge ' + verdict.probe} title={reasonLabel(locale, verdict)}>
+      <span className={'verdict-badge ' + verdict.probe} title={reasonLabel(locale, verdict, method)}>
         {signals(locale)[verdict.probe]}
       </span>
     );
   return (
     <span
       className={`verdict-badge ${status === 'failed' ? (verdict.failure ?? status) : status}`}
-      title={reasonLabel(locale, verdict)}
+      title={reasonLabel(locale, verdict, method)}
     >
       {statusLabel(locale, status, verdict.failure)}
       {verdict.override && <small>{translate(locale, '人工', '人工', 'Manual')}</small>}
@@ -224,10 +239,18 @@ export function VerdictEditor({
   );
 }
 
-export function VerdictEvidence({ verdict, locale }: { verdict: AccountVerdict; locale: Locale }) {
+export function VerdictEvidence({
+  verdict,
+  locale,
+  method,
+}: {
+  verdict: AccountVerdict;
+  locale: Locale;
+  method?: TestMethod;
+}) {
   return (
     <div className="verdict-evidence">
-      <p>{reasonLabel(locale, verdict)}</p>
+      <p>{reasonLabel(locale, verdict, method)}</p>
       {verdict.sampleLeaders && (
         <p>
           {translate(locale, '逐次首选', '逐次首選', 'Top candidate per sample')} ·{' '}

@@ -2784,7 +2784,7 @@ function ResultRow({
         <div className="result-body" id={regionId}>
           {r.verdict && (
             <div className="result-verdict">
-              <VerdictEvidence verdict={r.verdict} locale={t.locale} />
+              <VerdictEvidence verdict={r.verdict} locale={t.locale} method={r.strategy ?? r.probeMethod} />
               {onVerdict && (
                 <VerdictEditor verdict={r.verdict} locale={t.locale} onChange={onVerdict} />
               )}

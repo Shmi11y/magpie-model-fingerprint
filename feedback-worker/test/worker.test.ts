@@ -190,6 +190,10 @@ describe('unified feedback-worker', () => {
     const adminHtml = await (await handler(new Request('https://fb.example.com/admin'), env, ctx)).text();
     expect(adminHtml).toContain('[hidden]{display:none!important}');
     expect(adminHtml).toContain('Shmi1y 反馈中心');
+    expect(adminHtml).toContain('<form id="login"');
+    expect(adminHtml).toContain('autocomplete="username"');
+    expect(adminHtml).toContain('autocomplete="current-password"');
+    expect(adminHtml).toContain('localStorage.setItem');
     const adminJs = adminHtml.match(/<script>([\s\S]*?)<\/script>/)?.[1] || '';
     expect(() => new Function(adminJs)).not.toThrow();
 

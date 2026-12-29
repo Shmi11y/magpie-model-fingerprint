@@ -411,13 +411,15 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
   </div>
 </header>
 
-<div id="login" class="card">
+<form id="login" class="card" method="post" action="/admin">
   <strong style="font-size:16px">登录 Shmi1y 反馈中心</strong>
   <span class="muted">请输入 ADMIN_TOKEN（保存在 feedback-worker/.dev.secrets）</span>
-  <input id="tokInput" type="password" placeholder="粘贴 ADMIN_TOKEN" autocomplete="current-password" />
-  <button id="loginBtn" class="primary">登录后台</button>
+  <input id="userInput" name="username" type="text" value="Shmi1y" autocomplete="username" aria-label="管理员账号" />
+  <input id="tokInput" name="password" type="password" placeholder="粘贴 ADMIN_TOKEN" autocomplete="current-password" required />
+  <label class="row muted" style="gap:6px;cursor:pointer"><input id="rememberChk" type="checkbox" checked /> 在本浏览器记住登录（关闭页面免重输）</label>
+  <button id="loginBtn" type="submit" class="primary">登录后台</button>
   <div id="loginErr" class="muted bad"></div>
-</div>
+</form>
 
 <main id="inboxView" class="wrap" hidden>
   <section class="card">
@@ -475,7 +477,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
 const STATUS = {open:'待处理',in_progress:'跟进中',fixed:'已修复',closed:'已关闭'};
 const KIND = {bug:'Bug',false_positive:'误判样本',suggestion:'建议'};
 const A_KIND = {game:'游戏',app:'应用',plugin:'插件',web:'网页'};
-let tok = sessionStorage.getItem('fp_admin_tok') || '';
+let tok = localStorage.getItem('fp_admin_tok') || sessionStorage.getItem('fp_admin_tok') || '';
 let activeCode = '';
 let activeTab = 'inbox';
 let appsCache = [];
@@ -653,9 +655,18 @@ async function loadDetail(code) {
   d.append(ta, sendRow);
   await loadList();
 }
-async function enter() {
+async function enter(fromSubmit) {
   try {
     await loadApps();
+    if (fromSubmit) {
+      try {
+        if (window.PasswordCredential && navigator.credentials) {
+          const cred = new PasswordCredential({ id: (el('userInput').value || 'Shmi1y').trim(), password: tok, name: 'Shmi1y 反馈中心' });
+          navigator.credentials.store(cred).catch(()=>{});
+        }
+        if (history && history.replaceState) history.replaceState(null, '', '/admin#inbox');
+      } catch {}
+    }
     el('login').hidden = true;
     el('navTabs').hidden = false;
     el('refreshBtn').hidden = false;
@@ -663,6 +674,8 @@ async function enter() {
     el('loginErr').textContent = '';
     setTab(activeTab);
   } catch (e) {
+    localStorage.removeItem('fp_admin_tok');
+    sessionStorage.removeItem('fp_admin_tok');
     el('loginErr').textContent = '验证失败：' + e.message;
     el('login').hidden = false;
     el('navTabs').hidden = true;
@@ -670,9 +683,20 @@ async function enter() {
     el('appsView').hidden = true;
   }
 }
-el('loginBtn').onclick = () => { tok = el('tokInput').value.trim(); if(!tok) return; sessionStorage.setItem('fp_admin_tok', tok); void enter(); };
-el('tokInput').onkeydown = (e) => { if (e.key === 'Enter') el('loginBtn').click(); };
-el('logoutBtn').onclick = () => { tok=''; sessionStorage.removeItem('fp_admin_tok'); location.reload(); };
+el('login').onsubmit = (e) => {
+  e.preventDefault();
+  tok = el('tokInput').value.trim();
+  if (!tok) return;
+  if (el('rememberChk').checked) {
+    localStorage.setItem('fp_admin_tok', tok);
+    sessionStorage.removeItem('fp_admin_tok');
+  } else {
+    sessionStorage.setItem('fp_admin_tok', tok);
+    localStorage.removeItem('fp_admin_tok');
+  }
+  void enter(true);
+};
+el('logoutBtn').onclick = () => { tok=''; localStorage.removeItem('fp_admin_tok'); sessionStorage.removeItem('fp_admin_tok'); if (history && history.replaceState) history.replaceState(null, '', '/admin'); location.reload(); };
 el('refreshBtn').onclick = () => { if (activeTab==='apps') void loadApps(); else { void loadApps(); void loadList(); if(activeCode) void loadDetail(activeCode); } };
 el('tabInbox').onclick = () => setTab('inbox');
 el('tabApps').onclick = () => setTab('apps');

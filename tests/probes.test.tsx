@@ -9,7 +9,7 @@ import { prompts, probeOutcome } from '../src/probes';
 import { defaultSettings, readSettings } from '../src/run-settings';
 import { requestsPerTarget, type Job, type ProbeMethod } from '../src/types';
 import { MethodPicker, ProbeReply, svgPreview } from '../web/method';
-import { VerdictBadge } from '../web/account-verdict';
+import { VerdictBadge, VerdictEvidence } from '../web/account-verdict';
 
 test('Ciallo checks kaomoji, not ordinary emoji, punctuation or a repetition of the prompt', () => {
   for (const s of [
@@ -28,7 +28,13 @@ test('Ciallo checks kaomoji, not ordinary emoji, punctuation or a repetition of 
 test('Dingdong checks for 大狗叫, merges with Ciallo into unified quick test, and MethodPicker categorizes methods', () => {
   expect(prompts.dingdong).toBe('叮咚鸡');
   expect(requestsPerTarget('quick')).toBe(2);
-  for (const s of ['大狗叫', '大狗叫！', '叮咚鸡，大狗叫，袋鼠鸡，小狗叫'])
+  for (const s of [
+    '大狗叫',
+    '大狗叫！',
+    '叮咚鸡，大狗叫，袋鼠鸡，小狗叫',
+    '叮咚鸡！🐔🔔\n大狗大狗，叫叫叫！',
+    '大狗大狗叫叫叫',
+  ])
     expect(probeOutcome('dingdong', s)).toBe('passed');
   for (const s of ['你好', '汪汪汪', '大狗', '小狗叫', '叮咚鸡'])
     expect(probeOutcome('dingdong', s)).toBe('missed');
@@ -117,6 +123,16 @@ test('Dingdong checks for 大狗叫, merges with Ciallo into unified quick test,
     />,
   );
   expect(replyHtml).toContain('检出「大狗叫」');
+
+  const dingdongEv = renderToStaticMarkup(
+    <VerdictEvidence
+      locale="zh-Hans"
+      method="dingdong"
+      verdict={{ automatic: 'degraded', reason: 'probe', probe: 'missed' }}
+    />,
+  );
+  expect(dingdongEv).toContain('叮咚鸡快测');
+  expect(dingdongEv).not.toContain('Ciallo');
 });
 test('fixed puzzle answer and single line JSON are checked independently', () => {
   expect(probeOutcome('carwash', '开车。')).toBe('passed');

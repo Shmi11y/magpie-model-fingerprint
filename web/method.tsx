@@ -92,9 +92,9 @@ export function methodHint(method: TestMethod, locale: Locale) {
       'Fresh chat with just ciallo. No reply flags rate limit; reply without kaomoji flags suspected degradation.',
     ),
     dingdong: tr(
-      '新对话只发 叮咚鸡。不回复判为限流，回复不含「大狗叫」判为疑似降智，含「大狗叫」为快测正常。',
-      '新對話只發 叮咚雞。不回覆判為限流，回覆不含「大狗叫」判為疑似降智，含「大狗叫」為快測正常。',
-      'Fresh chat with just 叮咚鸡. No reply flags rate limit; reply without 大狗叫 flags suspected degradation.',
+      '新对话只发 叮咚鸡。不回复判为限流，回复同时包含「大」「狗」「叫」三个字为快测正常（如「大狗叫」「大狗大狗，叫叫叫」），否则判为疑似降智。',
+      '新對話只發 叮咚雞。不回覆判為限流，回覆同時包含「大」「狗」「叫」三個字為快測正常（如「大狗叫」「大狗大狗，叫叫叫」），否則判為疑似降智。',
+      'Fresh chat with just 叮咚鸡. No reply flags rate limit; reply containing all three chars 大/狗/叫 passes, otherwise flags suspected degradation.',
     ),
     carwash: tr(
       '洗车店只有 50 米，检查能否按要求只答“开车”。',
