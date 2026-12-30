@@ -1,5 +1,5 @@
 import type { AccountVerdict, Job, MonitorStatus, TargetResult } from './types';
-import { failureKinds } from './types';
+import { ACCOUNT_MONITOR_ID, failureKinds } from './types';
 
 export type Point = { job: Job; result: TargetResult; verdict: AccountVerdict };
 const day = 86400000;
@@ -34,7 +34,11 @@ export function profile({ job, result }: Point) {
     c.effort,
     c.serviceTier,
     result.probeMethod ? false : c.strict,
-    c.headerNames?.length ? job.id : null,
+    c.headerNames?.length
+      ? job.preset?.id === ACCOUNT_MONITOR_ID
+        ? c.headerNames.join(',')
+        : job.id
+      : null,
   ]);
 }
 
@@ -43,12 +47,14 @@ export function seriesByAccount(jobs: Job[], provider?: string) {
   if (provider === '') return groups;
   for (const job of [...jobs].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
     if (!observed(job)) continue;
+    const isMonitor = job.preset?.id === ACCOUNT_MONITOR_ID;
     for (const result of job.results) {
       const { model, account } = result.target;
-      if (!account || !result.verdict || result.state === 'cancelled') continue;
+      const accountId = account ?? (isMonitor ? '' : undefined);
+      if (accountId === undefined || !result.verdict || result.state === 'cancelled') continue;
       const source = model.split('/')[0];
       if (provider && source !== provider) continue;
-      const key = JSON.stringify([source, account]);
+      const key = JSON.stringify([source, accountId]);
       const models = groups.get(key) ?? new Map<string, Point[]>();
       const points = models.get(model) ?? [];
       points.push({ job, result, verdict: result.verdict });

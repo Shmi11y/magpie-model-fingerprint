@@ -47,7 +47,8 @@ import { defaultSettings, commonEfforts } from '../src/run-settings';
 import { EffortField, SamplingOptions, ConvertPlan } from './run-options';
 import { resolveAccount } from '../src/accounts';
 import { parseRequestHeaders } from '../src/request-headers';
-import { headerPresets, presetHeaderText } from '../src/header-presets';
+import { headerPresets as defaultHeaderPresets, type HeaderPreset } from '../src/header-presets';
+import { HeaderPresetPicker } from './HeaderPresetPicker';
 import { bankHasModel, type ExternalTarget } from '../src/external';
 import {
   buildFingerprintConclusion,
@@ -434,7 +435,22 @@ function App() {
   const [manualAccount, setManualAccount] = useState('');
   const [headerText, setHeaderText] = useState('');
   const [headerPresetId, setHeaderPresetId] = useState('');
-  const headerPreset = headerPresets.find((preset) => preset.id === headerPresetId);
+  const [syncedPresets, setSyncedPresets] = useState<HeaderPreset[] | null>(null);
+  const liveHeaderPresets = syncedPresets ?? boot?.headerPresets ?? defaultHeaderPresets;
+  const syncHeaderPresets = async (): Promise<HeaderPreset[] | null> => {
+    try {
+      const res = await api<{ presets: HeaderPreset[] }>('api/header-presets/sync', {
+        method: 'POST',
+      });
+      if (Array.isArray(res.presets) && res.presets.length) {
+        setSyncedPresets(res.presets);
+        return res.presets;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
   const headerConfig = useMemo(() => {
     try {
       return { headers: parseRequestHeaders(headerText), error: '' };
@@ -860,8 +876,6 @@ function App() {
       });
       if (!plan) {
         setConverting(false);
-        setHeaderText('');
-        setHeaderPresetId('');
       }
       setJob(j);
       setProgressJobId(j.id);
@@ -1400,6 +1414,8 @@ function App() {
                 running={monitorRunning}
                 ready={boot.gateway.reachable}
                 locale={t.locale}
+                headerPresets={liveHeaderPresets}
+                onSyncHeaderPresets={syncHeaderPresets}
                 onAction={changeMonitor}
                 onTestWebhook={async (url) => {
                   try {
@@ -1758,6 +1774,23 @@ function App() {
                         }
                       />
                     </div>
+                    <HeaderPresetPicker
+                      compact
+                      locale={t.locale}
+                      presets={liveHeaderPresets}
+                      presetId={headerPresetId}
+                      headerText={headerText}
+                      error={headerConfig.error}
+                      onSyncLatest={syncHeaderPresets}
+                      onSelectPreset={(id, nextText) => {
+                        setHeaderPresetId(id);
+                        setHeaderText(nextText);
+                      }}
+                      onChangeText={(text) => {
+                        setHeaderPresetId('');
+                        setHeaderText(text);
+                      }}
+                    />
                     {extModelList.length > 0 && (() => {
                       const inList = extModelList.filter((m) => bankHasModel(boot?.bank?.models, m) === true);
                       const outList = extModelList.filter((m) => bankHasModel(boot?.bank?.models, m) === false);
@@ -1908,6 +1941,16 @@ function App() {
                     </>
                   )}
                 </div>
+                )}
+                {!isExternal && provider && provider !== 'all' && !providerModels.length && (
+                  <p className="studio-row-sub" role="status" style={{ marginTop: 8 }}>
+                    {localize(
+                      t,
+                      'Magpie 网关暂未暴露该供应商的模型，请先在 Magpie「供应商」页为它勾选要启用的模型，然后点右上角刷新。',
+                      'Magpie 閘道暫未暴露該供應商的模型，請先在 Magpie「供應商」頁為它勾選要啟用的模型，然後點右上角重新整理。',
+                      'Magpie gateway has not exposed any models for this provider yet. Enable models in Magpie Providers and refresh.',
+                    )}
+                  </p>
                 )}
                 {!isExternal && chosenModel && bankHasModel(boot?.bank?.models, chosenModel) === false && (
                   <div className="model-bank-row">
@@ -2081,6 +2124,24 @@ function App() {
                       />
                     </label>
                   </div>
+                  {!isExternal && (
+                    <HeaderPresetPicker
+                      locale={t.locale}
+                      presets={liveHeaderPresets}
+                      presetId={headerPresetId}
+                      headerText={headerText}
+                      error={headerConfig.error}
+                      onSyncLatest={syncHeaderPresets}
+                      onSelectPreset={(id, nextText) => {
+                        setHeaderPresetId(id);
+                        setHeaderText(nextText);
+                      }}
+                      onChangeText={(text) => {
+                        setHeaderPresetId('');
+                        setHeaderText(text);
+                      }}
+                    />
+                  )}
                 </div>
               )}
             </section>
@@ -2936,6 +2997,16 @@ function ResultRow({
             </>
           )}
           {r.error && <p className="notice error">{r.error}</p>}
+          {(r.provenance.some((p) => p.httpStatus === 403) || /\b403\b/.test(r.error || '')) && (
+            <p className="evidence-note">
+              {localize(
+                t,
+                '提示：中转返回 403 通常是校验了客户端版本，请在「客户端请求头伪装」中选择最新 Codex CLI 预设（或点击「同步最新版」）后重试。',
+                '提示：中轉回傳 403 通常是校驗了用戶端版本，請在「用戶端請求標頭偽裝」中選擇最新 Codex CLI 預設（或點擊「同步最新版」）後重試。',
+                'Tip: HTTP 403 on relays usually means a client User-Agent version check. Select the latest Codex CLI preset (or click Sync latest) in Client headers and retry.',
+              )}
+            </p>
+          )}
           {!r.probeMethod && !r.steps && !r.skip && (
             <div className="sample-grid">
               {r.samples.map((sample, i) => {

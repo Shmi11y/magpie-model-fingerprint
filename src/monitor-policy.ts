@@ -1,4 +1,6 @@
 import type { Preset } from './types';
+import { HEADER_PRESET_IDS } from './header-presets';
+import { requestHeaders } from './request-headers';
 
 export type QuarantineMode = 'off' | 'limited' | 'abnormal';
 
@@ -19,6 +21,10 @@ export interface MonitorPolicy {
   webhookOnlyDegrade?: boolean;
   webhookQuietStart?: string;
   webhookQuietEnd?: string;
+  /** Optional safe client identity header preset (e.g. 'codex-cli') for relay API providers. */
+  headerPreset?: string;
+  /** Optional validated non-credential client headers overriding headerPreset. */
+  customHeaders?: Record<string, string>;
 }
 
 export const defaults: MonitorPolicy = {
@@ -38,6 +44,7 @@ export const defaults: MonitorPolicy = {
   webhookOnlyDegrade: false,
   webhookQuietStart: '',
   webhookQuietEnd: '',
+  headerPreset: '',
 };
 
 export function isValidWebhookUrl(raw: unknown): boolean {
@@ -76,6 +83,8 @@ export function readPolicy(input: unknown): MonitorPolicy {
     webhookOnlyDegrade,
     webhookQuietStart,
     webhookQuietEnd,
+    headerPreset,
+    customHeaders,
   } = {
     ...defaults,
     ...input,
@@ -85,6 +94,12 @@ export function readPolicy(input: unknown): MonitorPolicy {
   const cleanWebhook = typeof webhookUrl === 'string' ? webhookUrl.trim() : '';
   const cleanQuietStart = typeof webhookQuietStart === 'string' ? webhookQuietStart.trim() : '';
   const cleanQuietEnd = typeof webhookQuietEnd === 'string' ? webhookQuietEnd.trim() : '';
+  const cleanHeaderPreset = typeof headerPreset === 'string' ? headerPreset.trim() : '';
+  let cleanCustomHeaders: Record<string, string> | undefined;
+  if (customHeaders !== undefined) {
+    const parsed = requestHeaders(customHeaders);
+    if (Object.keys(parsed).length > 0) cleanCustomHeaders = parsed;
+  }
   if (
     !Number.isInteger(dailyLimit) ||
     dailyLimit < 0 ||
@@ -111,7 +126,8 @@ export function readPolicy(input: unknown): MonitorPolicy {
     !isValidWebhookUrl(cleanWebhook) ||
     typeof webhookOnlyDegrade !== 'boolean' ||
     !optClock(cleanQuietStart) ||
-    !optClock(cleanQuietEnd)
+    !optClock(cleanQuietEnd) ||
+    (cleanHeaderPreset !== '' && !HEADER_PRESET_IDS.has(cleanHeaderPreset))
   )
     throw new Error('Invalid monitoring limits or time window');
   return {
@@ -131,6 +147,8 @@ export function readPolicy(input: unknown): MonitorPolicy {
     webhookOnlyDegrade,
     webhookQuietStart: cleanQuietStart,
     webhookQuietEnd: cleanQuietEnd,
+    headerPreset: cleanHeaderPreset,
+    ...(cleanCustomHeaders ? { customHeaders: cleanCustomHeaders } : {}),
   };
 }
 

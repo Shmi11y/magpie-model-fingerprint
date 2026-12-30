@@ -18,6 +18,13 @@ import { monitorTargets, accountKey } from '../src/account-monitor';
 import type { MonitorDraft } from '../src/types';
 import type { Locale } from './locale';
 import { ModelPicker, ProviderPicker, resolveProvider } from './provider-picker';
+import {
+  headerPresets as defaultHeaderPresets,
+  presetHeaderText,
+  type HeaderPreset,
+} from '../src/header-presets';
+import { parseRequestHeaders } from '../src/request-headers';
+import { HeaderPresetPicker } from './HeaderPresetPicker';
 
 export type MonitorAction =
   | {
@@ -49,6 +56,8 @@ export function MonitorSettings({
   onTestWebhook,
   onTestDesktop,
   requestsToday,
+  headerPresets = defaultHeaderPresets,
+  onSyncHeaderPresets,
 }: {
   accounts: Account[];
   models: Model[];
@@ -62,6 +71,8 @@ export function MonitorSettings({
   requestsToday?: number;
   initialDraft?: MonitorDraft;
   onDraft?: (draft: MonitorDraft) => Promise<void>;
+  headerPresets?: readonly HeaderPreset[];
+  onSyncHeaderPresets?: () => Promise<HeaderPreset[] | null>;
 }) {
   const tr = (hans: string, hant: string, en: string) =>
     locale === 'en' ? en : locale === 'zh-Hant' ? hant : hans;
@@ -85,7 +96,17 @@ export function MonitorSettings({
   const [showExclude, setShowExclude] = useState(false);
   const [showAdv, setShowAdv] = useState(false);
   const [selectedProvider, setProvider] = useState('');
-  const provider = resolveProvider(accounts, selectedProvider);
+  const [monHeaderText, setMonHeaderText] = useState(() => {
+    if (policy.customHeaders && Object.keys(policy.customHeaders).length) {
+      return Object.entries(policy.customHeaders)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join('\n');
+    }
+    const preset = headerPresets.find((p) => p.id === policy.headerPreset);
+    return preset ? presetHeaderText(preset) : '';
+  });
+  const [monHeaderErr, setMonHeaderErr] = useState('');
+  const provider = resolveProvider(accounts, selectedProvider, models);
   const selected = (draft?.ids ?? monitor?.monitorModels ?? []).flatMap(
     (id) => models.find((m) => m.id === id) ?? [],
   );
@@ -112,8 +133,11 @@ export function MonitorSettings({
     saved.excluded,
   );
   const savedAccounts = new Set(
-    savedTargets.map((t) => JSON.stringify([t.model.split('/')[0], t.account])),
+    savedTargets
+      .filter((t) => Boolean(t.account))
+      .map((t) => JSON.stringify([t.model.split('/')[0], t.account])),
   ).size;
+  const savedApiTargets = savedTargets.filter((t) => !t.account).length;
   const setDraft = (d: { ids: string[]; minutes: string }, limits = policy, options = settings) => {
     const next = { ...d, base, policy: limits, settings: options };
     updateDraft(next);
@@ -129,8 +153,11 @@ export function MonitorSettings({
   const excluded = policy.excluded ?? [];
   const eligible = accounts.filter((a) => selected.some((m) => m.provider === a.provider));
   const covered = new Set(
-    targets.map(({ model, account }) => JSON.stringify([model.split('/')[0], account])),
+    targets
+      .filter((t) => Boolean(t.account))
+      .map(({ model, account }) => JSON.stringify([model.split('/')[0], account])),
   );
+  const apiTargetCount = targets.filter((t) => !t.account).length;
   const enabled = monitor?.nextRunAt != null;
   const perform = async (action: MonitorAction) => {
     setBusy(true);
@@ -205,11 +232,24 @@ export function MonitorSettings({
       : blocked || outside || policy.start !== policy.end
         ? tr('保存并按计划运行', '儲存並按計畫執行', 'Save & schedule')
         : tr('保存并开始首轮', '儲存並開始首輪', 'Save & start');
-  const coverageSummary = tr(
-    `覆盖 ${covered.size}/${accounts.length} 个账号 · 每轮 ${requestRange(settings, targets.length)} 次请求`,
-    `涵蓋 ${covered.size}/${accounts.length} 個帳號 · 每輪 ${requestRange(settings, targets.length)} 次請求`,
-    `${covered.size}/${accounts.length} accounts · ${requestRange(settings, targets.length)} req/round`,
-  );
+  const coverageSummary =
+    apiTargetCount > 0 && covered.size > 0
+      ? tr(
+          `覆盖 ${covered.size} 个账号 + ${apiTargetCount} 个 API 模型 · 每轮 ${requestRange(settings, targets.length)} 次请求`,
+          `涵蓋 ${covered.size} 個帳號 + ${apiTargetCount} 個 API 模型 · 每輪 ${requestRange(settings, targets.length)} 次請求`,
+          `${covered.size} accounts + ${apiTargetCount} API models · ${requestRange(settings, targets.length)} req/round`,
+        )
+      : apiTargetCount > 0
+        ? tr(
+            `覆盖 ${apiTargetCount} 个 API 模型 · 每轮 ${requestRange(settings, targets.length)} 次请求`,
+            `涵蓋 ${apiTargetCount} 個 API 模型 · 每輪 ${requestRange(settings, targets.length)} 次請求`,
+            `${apiTargetCount} API ${apiTargetCount === 1 ? 'model' : 'models'} · ${requestRange(settings, targets.length)} req/round`,
+          )
+        : tr(
+            `覆盖 ${covered.size}/${accounts.length} 个账号 · 每轮 ${requestRange(settings, targets.length)} 次请求`,
+            `涵蓋 ${covered.size}/${accounts.length} 個帳號 · 每輪 ${requestRange(settings, targets.length)} 次請求`,
+            `${covered.size}/${accounts.length} accounts · ${requestRange(settings, targets.length)} req/round`,
+          );
   return (
     <div className="pool-canvas studio-full">
       <div className="lab-filters pool-toolbar">
@@ -243,7 +283,12 @@ export function MonitorSettings({
                     ?.map((id) => models.find((m) => m.id === id)?.name ?? id.split('/').slice(1).join('/'))
                     .join(' / '),
                   intervalText(monitor.intervalMinutes, locale),
-                  `${savedAccounts} ${tr('账号', '帳號', 'accounts')}`,
+                  savedAccounts > 0
+                    ? `${savedAccounts} ${tr('账号', '帳號', 'accounts')}`
+                    : null,
+                  savedApiTargets > 0
+                    ? `${savedApiTargets} ${tr('API 模型', 'API 模型', 'API models')}`
+                    : null,
                   enabled && monitor.nextRunAt
                     ? `${tr('下次', '下次', 'Next')} ${new Date(monitor.nextRunAt).toLocaleString(locale, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}`
                     : null,
@@ -309,9 +354,9 @@ export function MonitorSettings({
                   <strong>{tr('监测对象', '監測對象', 'Targets')}</strong>
                   <p className="studio-row-sub">
                     {tr(
-                      '新加入的账号下轮自动纳入巡检，可按需排除特定账号。',
-                      '新加入的帳號下輪自動納入巡檢，可按需排除特定帳號。',
-                      'New accounts join automatically next round; exclude specific accounts if needed.',
+                      '支持订阅账号供应商与 API 供应商；新加入的订阅账号下轮自动纳入，可按需排除特定账号。',
+                      '支援訂閱帳號供應商與 API 供應商；新加入的訂閱帳號下輪自動納入，可按需排除特定帳號。',
+                      'Supports subscription accounts and API providers; new accounts join automatically next round.',
                     )}
                   </p>
                 </div>
@@ -330,6 +375,7 @@ export function MonitorSettings({
               <div className="monitor-models">
                 <ProviderPicker
                   accounts={accounts}
+                  apiModels={models}
                   locale={locale}
                   value={provider}
                   onChange={setProvider}
@@ -352,6 +398,15 @@ export function MonitorSettings({
                   />
                 )}
               </div>
+              {provider && !providerModels.length && (
+                <p className="studio-row-sub" role="status">
+                  {tr(
+                    'Magpie 网关暂未暴露该供应商的模型，请先在 Magpie「供应商」页为它勾选要启用的模型，然后点右上角刷新。',
+                    'Magpie 閘道暫未暴露該供應商的模型，請先在 Magpie「供應商」頁為它勾選要啟用的模型，然後點右上角重新整理。',
+                    'Magpie gateway has not exposed any models for this provider yet. Enable models in Magpie Providers and refresh.',
+                  )}
+                </p>
+              )}
               {selected.length > 0 && (
                 <div
                   className="monitor-selected"
@@ -604,6 +659,33 @@ export function MonitorSettings({
                       />
                     </label>
                   </div>
+                  <HeaderPresetPicker
+                    locale={locale}
+                    presets={headerPresets}
+                    presetId={policy.headerPreset ?? ''}
+                    headerText={monHeaderText}
+                    error={monHeaderErr}
+                    onSyncLatest={onSyncHeaderPresets}
+                    onSelectPreset={(id, nextText) => {
+                      setMonHeaderText(nextText);
+                      setMonHeaderErr('');
+                      setLimits({ ...policy, headerPreset: id, customHeaders: undefined });
+                    }}
+                    onChangeText={(text) => {
+                      setMonHeaderText(text);
+                      try {
+                        const parsed = parseRequestHeaders(text);
+                        setMonHeaderErr('');
+                        setLimits({
+                          ...policy,
+                          headerPreset: '',
+                          customHeaders: Object.keys(parsed).length ? parsed : undefined,
+                        });
+                      } catch (err) {
+                        setMonHeaderErr(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
+                  />
                 </div>
               )}
             </div>

@@ -1,3 +1,5 @@
+import { isNewerSemver } from './version-check';
+
 export interface HeaderPreset {
   id: string;
   name: string;
@@ -12,28 +14,28 @@ export const headerPresets: readonly HeaderPreset[] = [
   {
     id: 'codex-cli',
     name: 'Codex CLI',
-    version: '0.169.0',
+    version: '0.180.0',
     scope: 'agent',
     headers: {
-      'User-Agent': 'codex_cli_rs/0.169.0',
+      'User-Agent': 'codex_cli_rs/0.180.0',
       originator: 'codex_cli_rs',
     },
     sources: [
+      'https://registry.npmjs.org/@openai/codex/latest',
       'https://github.com/openai/codex/blob/d32063f96c2dff1dc96af839b3952abb6acfeda4/codex-rs/login/src/auth/default_client.rs',
     ],
   },
   {
     id: 'claude-code',
     name: 'Claude Code (headless)',
-    version: '2.1.326',
+    version: '2.1.358',
     scope: 'agent',
     headers: {
-      'User-Agent': 'claude-cli/2.1.326 (external, sdk-cli)',
+      'User-Agent': 'claude-cli/2.1.358 (external, sdk-cli)',
       'x-app': 'cli',
     },
     sources: [
-      'https://registry.npmjs.org/@anthropic-ai/claude-code/2.1.326',
-      'https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-arm64/2.1.326',
+      'https://registry.npmjs.org/@anthropic-ai/claude-code/latest',
       'https://code.claude.com/docs/en/llm-gateway-protocol',
     ],
   },
@@ -47,8 +49,8 @@ export const headerPresets: readonly HeaderPreset[] = [
       originator: 'opencode',
     },
     sources: [
+      'https://registry.npmjs.org/opencode-ai/latest',
       'https://github.com/anomalyco/opencode/blob/f4e363c8295fa90a03dddc451882fffe8fbce357/packages/opencode/src/plugin/openai/codex.ts',
-      'https://github.com/anomalyco/opencode/blob/f4e363c8295fa90a03dddc451882fffe8fbce357/packages/opencode/src/session/llm/request.ts',
     ],
   },
   {
@@ -82,6 +84,73 @@ export const headerPresets: readonly HeaderPreset[] = [
     ],
   },
 ];
+
+export const HEADER_PRESET_IDS = new Set(headerPresets.map((p) => p.id));
+
+const SAFE_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,32})?$/;
+
+const SYNC_PACKAGES: ReadonlyArray<{ id: string; url: string }> = [
+  { id: 'codex-cli', url: 'https://registry.npmjs.org/@openai/codex/latest' },
+  { id: 'claude-code', url: 'https://registry.npmjs.org/@anthropic-ai/claude-code/latest' },
+  { id: 'opencode', url: 'https://registry.npmjs.org/opencode-ai/latest' },
+];
+
+export function resolveHeaderPresets(
+  versionOverrides: Partial<Record<string, string>> = {},
+): HeaderPreset[] {
+  return headerPresets.map((preset) => {
+    const next = versionOverrides[preset.id]?.trim();
+    if (!next || !SAFE_VERSION.test(next) || !isNewerSemver(preset.version, next)) {
+      return preset;
+    }
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(preset.headers)) {
+      headers[k] = v.replaceAll(preset.version, next);
+    }
+    return { ...preset, version: next, headers };
+  });
+}
+
+export function headersForPreset(
+  id: string | undefined,
+  presets: readonly HeaderPreset[] = headerPresets,
+): Record<string, string> {
+  if (!id) return {};
+  const hit = presets.find((p) => p.id === id);
+  return hit ? { ...hit.headers } : {};
+}
+
+export async function syncClientPresetVersions(
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ presets: HeaderPreset[]; syncedAt: string; errors: Record<string, string> }> {
+  const overrides: Partial<Record<string, string>> = {};
+  const errors: Record<string, string> = {};
+  await Promise.all(
+    SYNC_PACKAGES.map(async ({ id, url }) => {
+      try {
+        const res = await fetchImpl(url, {
+          headers: { accept: 'application/json', 'cache-control': 'no-cache' },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => {});
+          errors[id] = `HTTP ${res.status}`;
+          return;
+        }
+        const data = (await res.json()) as { version?: unknown };
+        const ver = typeof data?.version === 'string' ? data.version.trim() : '';
+        if (ver && SAFE_VERSION.test(ver)) overrides[id] = ver;
+      } catch (e) {
+        errors[id] = e instanceof Error ? e.message.slice(0, 120) : 'Network error';
+      }
+    }),
+  );
+  return {
+    presets: resolveHeaderPresets(overrides),
+    syncedAt: new Date().toISOString(),
+    errors,
+  };
+}
 
 export function presetHeaderText(preset: HeaderPreset): string {
   return Object.entries(preset.headers)

@@ -301,6 +301,7 @@ export interface Bootstrap {
   bankUpdate: BankUpdate;
   localBank: boolean;
   gateway: { url: string; reachable: boolean; error?: string };
+  headerPresets?: import('./header-presets').HeaderPreset[];
   bankError?: string;
 }
 export type Updates = Pick<Bootstrap, 'presets' | 'historyRevision' | 'monitorRunning'> & {

@@ -161,17 +161,28 @@ test('legacy custom schedules remain on disk but cannot run or be edited', async
   }
 });
 
-test('rebuilds the monitored pairs from available models and current accounts without truncation', () => {
+test('rebuilds the monitored pairs from available models, subscription accounts, and API providers without truncation', () => {
   const ids = [demoModels[0].id, demoModels[1].id, 'missing/model'];
   const accounts = Array.from({ length: 25 }, (_, index) => ({
     ...demoAccounts[0],
     id: String(index),
   }));
-  expect(monitorTargets(ids, demoModels, accounts)).toHaveLength(25);
+  // 25 subscription accounts for demoModels[0] + 1 unpinned API-provider target for demoModels[1]
+  expect(monitorTargets(ids, demoModels, accounts)).toHaveLength(26);
+  expect(monitorTargets(ids, demoModels, accounts).at(-1)).toEqual({ model: ids[1] });
   const expanded = monitorTargets(ids, demoModels, [...accounts, demoAccounts[2]]);
   expect(expanded).toHaveLength(26);
   expect(expanded.at(-1)).toEqual({ model: ids[1], account: 'demo-c', accountName: 'Demo C' });
-  expect(monitorTargets(ids, demoModels.slice(1), accounts)).toEqual([]);
+  expect(monitorTargets(ids, demoModels.slice(1), accounts)).toEqual([{ model: ids[1] }]);
+  // Excluding all accounts of a subscription provider yields [] instead of falling back to unpinned
+  expect(
+    monitorTargets(
+      [demoModels[0].id],
+      demoModels,
+      [demoAccounts[0]],
+      [accountKey(demoAccounts[0])],
+    ),
+  ).toEqual([]);
 });
 
 test('monitor starts immediately, persists verdicts, pauses, and refreshes once when overdue', async () => {

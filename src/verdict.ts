@@ -1,4 +1,4 @@
-import type { AccountVerdict, Job, ManualVerdict, TargetResult } from './types';
+import { ACCOUNT_MONITOR_ID, type AccountVerdict, type Job, type ManualVerdict, type TargetResult } from './types';
 import { failureForResult } from './failure';
 import { gradeReply } from './questions';
 import { probeOutcome } from './probes';
@@ -15,9 +15,12 @@ const probability = (value: number | null | undefined): value is number =>
 
 const isQuickProbe = (m?: TargetResult['probeMethod']) => m === 'ciallo' || m === 'dingdong';
 
-export function assessAccount(result: TargetResult): AccountVerdict | undefined {
+export function assessAccount(
+  result: TargetResult,
+  options?: { allowUnpinned?: boolean },
+): AccountVerdict | undefined {
   if (
-    (!result.target.account && !result.probeMethod && !result.steps) ||
+    (!result.target.account && !options?.allowUnpinned && !result.probeMethod && !result.steps) ||
     result.state === 'running' ||
     result.state === 'queued'
   )
@@ -125,7 +128,9 @@ export function addAccountVerdicts(job: Job) {
         result.samples[0]?.state === 'complete'
       )
         result.grade = gradeReply(result.probeMethod, result.samples[0].text, job.config.question);
-      result.verdict = assessAccount(result);
+      result.verdict = assessAccount(result, {
+        allowUnpinned: job.preset?.id === ACCOUNT_MONITOR_ID,
+      });
       if (result.verdict && result.sampleLeaders)
         result.verdict.sampleLeaders = result.sampleLeaders;
     } else if (v.automatic === 'failed' && v.reason === 'run-failed' && !v.failure)

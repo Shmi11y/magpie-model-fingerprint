@@ -2,20 +2,31 @@ import type { Account, Model } from '../src/types';
 import { AppMenu } from './AppMenu';
 import type { Locale } from './locale';
 
-export function resolveProvider(accounts: Account[], selection: string) {
-  if (selection && accounts.some((account) => account.provider === selection)) return selection;
+export function resolveProvider(
+  accounts: Account[],
+  selection: string,
+  models?: Model[],
+) {
+  if (
+    selection &&
+    (accounts.some((account) => account.provider === selection) ||
+      Boolean(models?.some((model) => model.provider === selection)))
+  )
+    return selection;
   return accounts.find((account) => account.provider.toLowerCase() === 'codex')?.provider ?? '';
 }
 
 export function ProviderPicker({
   accounts,
   manualModels,
+  apiModels,
   locale,
   value,
   onChange,
 }: {
   accounts: Account[];
   manualModels?: Model[];
+  apiModels?: Model[];
   locale: Locale;
   value: string;
   onChange: (provider: string) => void;
@@ -25,7 +36,7 @@ export function ProviderPicker({
   const label = tr('模型供应商', '模型供應商', 'Provider');
   const counts = new Map<string, number>();
   for (const { provider } of accounts) counts.set(provider, (counts.get(provider) ?? 0) + 1);
-  for (const { provider } of manualModels ?? []) {
+  for (const { provider } of manualModels ?? apiModels ?? []) {
     if (!counts.has(provider)) counts.set(provider, 0);
   }
   const options = [...counts]
@@ -33,7 +44,7 @@ export function ProviderPicker({
     .map(([name, count]) => ({
       value: name,
       label: !count
-        ? name
+        ? `${name} · ${tr('API 供应商', 'API 供應商', 'API provider')}`
         : name + ' · ' + count + ' ' + tr('个账号', '個帳號', count === 1 ? 'account' : 'accounts'),
     }));
   if (manualModels?.length) {

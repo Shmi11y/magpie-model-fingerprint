@@ -31,6 +31,12 @@ import { boundedText, BodyTooLargeError } from './http';
 import { classifyFailure } from './failure';
 import { normalizeChatStream } from './sse';
 import { requestHeaders } from './request-headers';
+import {
+  headerPresets as defaultHeaderPresets,
+  headersForPreset,
+  syncClientPresetVersions,
+  type HeaderPreset,
+} from './header-presets';
 import { EXTERNAL_PROVIDER, parseExternal, type ExternalRoute } from './external';
 import { redactJobForExport } from './export-redact';
 import {
@@ -129,6 +135,7 @@ export async function startServer(input: Options = {}) {
   const active = new Map<string, AbortController>();
   const tickets = new Map<string, SampleTicket>();
   const externalRoutes = new Map<string, ExternalRoute>();
+  let liveHeaderPresets: HeaderPreset[] = [...defaultHeaderPresets];
   const notifyCooldown = new ChannelCooldown();
   const listeners = new Map<string, Set<(job: Job) => void>>();
   const cachePath = join(opt.dataDir, 'reference.bin');
@@ -1076,13 +1083,23 @@ export async function startServer(input: Options = {}) {
     if (excess > old.length)
       throw new RequestError('Free up detection history before monitoring these accounts.', 409);
     // Recycle only earlier account-monitor batches to keep recurring runs going.
+    const monitorHeaders = preset.policy?.customHeaders
+      ? requestHeaders(preset.policy.customHeaders)
+      : requestHeaders(headersForPreset(preset.policy?.headerPreset, liveHeaderPresets));
     const round = { id: uuid(), targeted: !!retry };
     for (let offset = 0; offset < targets.length; offset += MAX_TARGETS) {
       if (closed || presets.get(preset.id) !== preset) break;
       const recycle = store.jobs.size >= 200 ? old.shift() : undefined;
       const batch = targets.slice(offset, offset + MAX_TARGETS);
       const config = batchConfig(readSettings(preset.config), batch);
-      const job = await queueJob(config, { preset, waitForFinish: true, cat, recycle, round });
+      const job = await queueJob(config, {
+        headers: monitorHeaders,
+        preset,
+        waitForFinish: true,
+        cat,
+        recycle,
+        round,
+      });
       if (!job || job.state === 'cancelled') return [];
       if (
         !retry &&
@@ -1288,7 +1305,7 @@ export async function startServer(input: Options = {}) {
         });
       const targets = monitorTargets(ids, cat.models, cat.accounts, policy.excluded);
       if (!targets.length)
-        throw new RequestError('Select a model from a provider with an account.', 400);
+        throw new RequestError('Select an available model from an API provider or a provider with active accounts.', 400);
       const draft = presetInput({
         name: 'Account monitoring',
         intervalMinutes:
@@ -1404,6 +1421,7 @@ export async function startServer(input: Options = {}) {
                   reachable: opt.demo || !catalogError,
                   ...(catalogError ? { error: catalogError } : {}),
                 },
+                headerPresets: liveHeaderPresets,
                 ...(bankError ? { bankError } : {}),
               });
             } else if (path === '/api/models' && req.method === 'GET')
@@ -1527,6 +1545,10 @@ export async function startServer(input: Options = {}) {
               );
             } else if (path === '/api/version-check' && req.method === 'GET') {
               response = json(await checkLatestVersion(VERSION));
+            } else if (path === '/api/header-presets/sync' && req.method === 'POST') {
+              const synced = await syncClientPresetVersions();
+              liveHeaderPresets = synced.presets;
+              response = json(synced);
             } else if (path === '/api/notify-test' && req.method === 'POST') {
               const body = JSON.parse(await boundedText(req, 4096)) as {
                 url?: string;

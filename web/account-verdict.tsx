@@ -896,6 +896,17 @@ export function AccountVerdicts({
           </div>
         </div>
       )}
+      {members.length > 0 && provider && !providerModels.length && (
+        <div className="notice" role="status" style={{ marginBottom: 10 }}>
+          <span>
+            {tr(
+              `Magpie 网关暂未暴露 ${provider} 的模型，因此暂时无法直接检测。请先到 Magpie「供应商」页为 ${provider} 勾选要启用的模型，然后点右上角刷新。`,
+              `Magpie 閘道暫未暴露 ${provider} 的模型，因此暫時無法直接檢測。請先到 Magpie「供應商」頁為 ${provider} 勾選要啟用的模型，然後點右上角重新整理。`,
+              `Magpie gateway has no models enabled for ${provider}. Enable at least one model in Magpie Providers and refresh.`,
+            )}
+          </span>
+        </div>
+      )}
       <div className="lab-stats pool-filter-rail">
         <div className="pool-filter-pills" role="group" aria-label={tr('状态筛选', '狀態篩選', 'Filter by status')}>
           <button
