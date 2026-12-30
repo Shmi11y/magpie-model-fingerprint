@@ -1,5 +1,4 @@
-import { Database } from 'bun:sqlite';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
@@ -13,54 +12,181 @@ import {
   type PublicTicket,
 } from '../src/feedback';
 import { startServer } from '../src/server';
-import { createWorkerHandler, type D1DatabaseLike, type Env } from '../feedback-worker/src/index';
 import { FeedbackDialog } from '../web/FeedbackDialog';
 
-function sqliteD1(): D1DatabaseLike {
-  const sqlite = new Database(':memory:');
-  return {
-    prepare(query: string) {
-      let args: unknown[] = [];
-      const stmt = {
-        bind(...values: unknown[]) {
-          args = values;
-          return stmt;
-        },
-        async first<T>() {
-          return (sqlite.query(query).get(...(args as any[])) as T | null) ?? null;
-        },
-        async all<T>() {
-          return { results: sqlite.query(query).all(...(args as any[])) as T[] };
-        },
-        async run() {
-          sqlite.query(query).run(...(args as any[]));
-          return { success: true };
-        },
-      };
-      return stmt;
-    },
-    exec(sql: string) {
-      sqlite.exec(sql);
-    },
-  } as any;
-}
-
+/**
+ * Self-contained Echo 2.0 protocol mock server (independent of local feedback-worker/ state
+ * so CI and standalone test runs verify the exact Echo 2.0 contract deterministically).
+ */
 async function startMockEcho() {
-  const db = sqliteD1();
-  (db as any).exec(await readFile(join(import.meta.dir, '..', 'feedback-worker', 'schema.sql'), 'utf8'));
-  const env: Env = { DB: db, ADMIN_TOKEN: 'test-only-local-admin-token-0001' };
-  const worker = createWorkerHandler();
+  const ADMIN_TOKEN = 'test-only-local-admin-token-0001';
+  type MockMsg = { id: number; author: 'user' | 'admin'; body: string; created_at: number };
+  type MockTicket = {
+    code: string;
+    token: string;
+    appId: string;
+    kind: string;
+    status: string;
+    source: string;
+    summary: string;
+    description: string;
+    createdAt: number;
+    updatedAt: number;
+    authorReadAt: number | null;
+    authorLastSeen: number;
+    userLastSeen: number;
+    messages: MockMsg[];
+  };
+  const tickets = new Map<string, MockTicket>();
+  let nextSeq = 1;
+  let nextMsgId = 1;
+
+  const json = (data: unknown, status = 200) =>
+    new Response(JSON.stringify(data), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    });
+
   const server = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
-    fetch: (req) => worker(req, env),
+    async fetch(req) {
+      const url = new URL(req.url);
+      const path = url.pathname;
+      const now = Date.now();
+
+      if (req.method === 'POST' && path === '/api/feedback') {
+        const body = (await req.json()) as Record<string, unknown>;
+        const code = `FP-E2T${nextSeq}-000${nextSeq}`;
+        nextSeq++;
+        const token = `mock-secret-ticket-token-${code.toLowerCase()}-001122334455`;
+        const row: MockTicket = {
+          code,
+          token,
+          appId: typeof body.appId === 'string' && body.appId ? body.appId : DEFAULT_FEEDBACK_APP_ID,
+          kind: typeof body.kind === 'string' ? body.kind : 'bug',
+          status: 'open',
+          source: typeof body.source === 'string' ? body.source : 'magpie',
+          summary: String(body.summary || ''),
+          description: String(body.description || ''),
+          createdAt: now,
+          updatedAt: now,
+          authorReadAt: null,
+          authorLastSeen: 0,
+          userLastSeen: 0,
+          messages: [],
+        };
+        tickets.set(code, row);
+        return json({ ticketCode: code, token, appId: row.appId, status: 'open', createdAt: now }, 201);
+      }
+
+      const m = path.match(/^\/api\/(admin\/tickets|ticket)\/(FP-[A-Z0-9]{4}-[A-Z0-9]{4})(?:\/(read|reply))?$/);
+      if (!m) return json({ error: 'Not found' }, 404);
+      const [, scope, code, action] = m;
+      const isAdmin = scope === 'admin/tickets';
+      const row = tickets.get(code);
+      if (!row) return json({ error: 'Ticket not found' }, 404);
+
+      if (isAdmin) {
+        if (req.headers.get('authorization') !== `Bearer ${ADMIN_TOKEN}`) {
+          return json({ error: 'Unauthorized' }, 401);
+        }
+      } else {
+        if (req.headers.get('x-ticket-token') !== row.token) {
+          return json({ error: 'Invalid ticket token' }, 403);
+        }
+      }
+
+      if (!action && req.method === 'GET') {
+        if (isAdmin) {
+          return json({
+            ticket: { ...row, updated_at: row.updatedAt, created_at: row.createdAt },
+            messages: row.messages,
+            authorReadAt: row.authorReadAt,
+            authorLastSeen: row.authorLastSeen,
+          });
+        }
+        const unreadCount = row.messages.filter(
+          (msg) => msg.author === 'admin' && msg.id > row.userLastSeen,
+        ).length;
+        return json({
+          ticket: {
+            code: row.code,
+            appId: row.appId,
+            appName: '模型指纹 Model Fingerprint',
+            kind: row.kind,
+            status: row.status,
+            source: row.source,
+            summary: row.summary,
+            description: row.description,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+          },
+          messages: row.messages,
+          lastSeen: row.userLastSeen,
+          authorReadAt: row.authorReadAt,
+          authorLastSeen: row.authorLastSeen,
+          attachmentsEnabled: false,
+          attachments: [],
+          unreadCount,
+        });
+      }
+
+      if (!action && isAdmin && req.method === 'PATCH') {
+        const body = (await req.json()) as { status?: string };
+        if (body.status) {
+          row.status = body.status;
+          row.updatedAt = Math.max(row.updatedAt + 1, now);
+        }
+        return json({ ok: true, status: row.status, updatedAt: row.updatedAt });
+      }
+
+      if (action === 'read' && req.method === 'POST') {
+        const body = (await req.json()) as { messageId?: number; opened?: boolean; updatedAt?: number };
+        if (!isAdmin) {
+          const msg = row.messages.find((x) => x.id === body.messageId && x.author === 'admin');
+          if (!msg) return json({ error: 'Invalid messageId' }, 400);
+          row.userLastSeen = Math.max(row.userLastSeen, msg.id);
+          return json({ ok: true, lastSeen: row.userLastSeen });
+        }
+        if (body.messageId !== undefined) {
+          const msg = row.messages.find((x) => x.id === body.messageId && x.author === 'user');
+          if (!msg) return json({ error: 'Invalid messageId' }, 400);
+          row.authorLastSeen = Math.max(row.authorLastSeen, msg.id);
+        }
+        if (row.authorReadAt === null) row.authorReadAt = now;
+        if (body.opened && row.status === 'open' && body.updatedAt === row.updatedAt) {
+          row.status = 'in_progress';
+          row.updatedAt = Math.max(row.updatedAt + 1, now);
+        }
+        return json({ ok: true, authorReadAt: row.authorReadAt, authorLastSeen: row.authorLastSeen });
+      }
+
+      if (action === 'reply' && req.method === 'POST') {
+        const body = (await req.json()) as { body?: string; status?: string };
+        const text = String(body.body || '').trim();
+        if (!text) return json({ error: 'Empty body' }, 400);
+        const id = nextMsgId++;
+        row.messages.push({ id, author: isAdmin ? 'admin' : 'user', body: text, created_at: now });
+        if (isAdmin) {
+          if (body.status) row.status = body.status;
+          else if (row.status === 'open') row.status = 'in_progress';
+        } else if (row.status === 'fixed' || row.status === 'closed') {
+          row.status = 'open';
+        }
+        row.updatedAt = Math.max(row.updatedAt + 1, now);
+        return json({ ok: true, status: row.status, createdAt: now, messageId: id }, 201);
+      }
+
+      return json({ error: 'Method not allowed' }, 405);
+    },
   });
+
   return {
     server,
-    env,
     url: `http://127.0.0.1:${server.port}`,
     adminHeaders: {
-      authorization: `Bearer ${env.ADMIN_TOKEN}`,
+      authorization: `Bearer ${ADMIN_TOKEN}`,
       'content-type': 'application/json',
     },
   };
