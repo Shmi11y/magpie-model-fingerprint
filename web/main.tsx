@@ -71,12 +71,23 @@ import { useSlidingThumb } from './motion';
 import { copyText } from './clipboard';
 import { AccountVerdicts, VerdictBadge, VerdictEditor, VerdictEvidence } from './account-verdict';
 import { localeFor, type Locale } from './locale';
-import { FeedbackDialog } from './FeedbackDialog';
+import {
+  FeedbackDialog,
+  type FeedbackListResponse,
+  type FeedbackPrefill,
+} from './FeedbackDialog';
+import {
+  scrubText,
+  type FeedbackKind,
+  type FeedbackSummary,
+  type PublicTicket,
+} from '../src/feedback-shared';
 import './vendor/magpie-ui.css';
 import './style.css';
 import './lab.css';
 import './strategy.css';
 import './redesign.css';
+import './feedback.css';
 import { SamplePlot, AlertCenter } from './telemetry';
 
 declare global {
@@ -383,6 +394,26 @@ function App() {
   const [progressOpen, setProgressOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [feedbackSummary, setFeedbackSummary] = useState<FeedbackSummary>({
+    totalCount: 0,
+    totalUnread: 0,
+    fixedUnseenCount: 0,
+  });
+  const [feedbackPrefill, setFeedbackPrefill] = useState<FeedbackPrefill | null>(null);
+  const [feedbackToast, setFeedbackToast] = useState<{
+    kind: 'reply' | 'fixed';
+    code: string;
+    title: string;
+    subtitle: string;
+  } | null>(null);
+  const feedbackPrefillSeq = useRef(0);
+  const feedbackSyncInFlight = useRef(false);
+  const feedbackLastSyncAt = useRef(0);
+  const feedbackPrevSnap = useRef<Map<string, { unreadCount: number; fixedUnseen: boolean; updatedAt: number }> | null>(null);
+  const feedbackToastedKeys = useRef<Set<string>>(new Set());
+  const feedbackToastTimer = useRef<number | null>(null);
+  const feedbackOpenRef = useRef(false);
+  feedbackOpenRef.current = feedbackOpen;
   const [standaloneAuto, setStandaloneAuto] = useState(false);
   const initializedStandalone = useRef(false);
   useEffect(() => {
@@ -428,6 +459,227 @@ function App() {
   const [showManualAdvanced, setShowManualAdvanced] = useState(false);
   const [converting, setConverting] = useState(false);
   const tr = (cn: string, tw: string, en: string) => localize(t, cn, tw, en);
+  const trRef = useRef(tr);
+  trRef.current = tr;
+
+  const dismissFeedbackToast = () => {
+    if (feedbackToastTimer.current !== null) {
+      window.clearTimeout(feedbackToastTimer.current);
+      feedbackToastTimer.current = null;
+    }
+    setFeedbackToast(null);
+  };
+
+  const applyFeedbackOverview = (
+    summary: FeedbackSummary,
+    tickets: PublicTicket[],
+    allowToast = false,
+  ) => {
+    setFeedbackSummary(summary);
+    const prev = feedbackPrevSnap.current;
+    const next = new Map<string, { unreadCount: number; fixedUnseen: boolean; updatedAt: number }>();
+    for (const tk of tickets) {
+      next.set(tk.code, {
+        unreadCount: tk.unreadCount ?? 0,
+        fixedUnseen: Boolean(tk.fixedUnseen),
+        updatedAt: tk.updatedAt,
+      });
+    }
+    if (allowToast && !feedbackOpenRef.current && tickets.length > 0) {
+      const candidates = tickets
+        .filter((tk) => {
+          const curUnread = tk.unreadCount ?? 0;
+          const curFixed = Boolean(tk.fixedUnseen);
+          const old = prev?.get(tk.code);
+          const unreadUp = old ? curUnread > old.unreadCount : curUnread > 0;
+          const fixedNew = old ? !old.fixedUnseen && curFixed : curFixed;
+          return unreadUp || fixedNew;
+        })
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      const top = candidates[0];
+      if (top) {
+        const topUnread = top.unreadCount ?? 0;
+        const hasUnread = topUnread > 0;
+        const hasFixed = Boolean(top.fixedUnseen);
+        const toastKind: 'reply' | 'fixed' = hasFixed ? 'fixed' : 'reply';
+        const dedupKey = `${top.code}:${hasUnread ? topUnread : 0}:${hasFixed ? 1 : 0}:${top.updatedAt}`;
+        if (!feedbackToastedKeys.current.has(dedupKey)) {
+          feedbackToastedKeys.current.add(dedupKey);
+          const fn = trRef.current;
+          const title =
+            hasUnread && hasFixed
+              ? fn('作者已回复并标记修复', '作者已回覆並標記修復', 'Author replied & marked fixed')
+              : hasFixed
+                ? fn('反馈已标记为已修复', '回饋已標記為已修復', 'Feedback marked as fixed')
+                : fn(
+                    `收到作者新回复 (${topUnread})`,
+                    `收到作者新回覆 (${topUnread})`,
+                    `New author reply (${topUnread})`,
+                  );
+          setFeedbackToast({
+            kind: toastKind,
+            code: top.code,
+            title,
+            subtitle: `${top.code} · ${top.summary}`,
+          });
+          if (feedbackToastTimer.current !== null) window.clearTimeout(feedbackToastTimer.current);
+          feedbackToastTimer.current = window.setTimeout(() => {
+            feedbackToastTimer.current = null;
+            setFeedbackToast(null);
+          }, 6000);
+        }
+      }
+    }
+    feedbackPrevSnap.current = next;
+  };
+
+  useEffect(() => {
+    if (!boot) return;
+    let alive = true;
+    const syncInBg = async (force = false) => {
+      if (!alive || feedbackOpenRef.current || feedbackSyncInFlight.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (!force && now - feedbackLastSyncAt.current < 4000) return;
+      feedbackSyncInFlight.current = true;
+      feedbackLastSyncAt.current = now;
+      try {
+        const res = await api<FeedbackListResponse>('api/feedback/sync', {
+          method: 'POST',
+          body: '{}',
+        });
+        if (alive && res?.summary) {
+          applyFeedbackOverview(res.summary, res.tickets || [], true);
+        }
+      } catch {
+        // Offline or unreachable — keep local cache quietly
+      } finally {
+        feedbackSyncInFlight.current = false;
+      }
+    };
+
+    // Instant local badge restore from disk, then non-blocking remote sync
+    void api<FeedbackListResponse>('api/feedback')
+      .then((res) => {
+        if (alive && res?.summary) {
+          applyFeedbackOverview(res.summary, res.tickets || [], false);
+        }
+      })
+      .catch(() => {});
+
+    const startupTimer = window.setTimeout(() => {
+      void syncInBg(true);
+    }, 1200);
+    const pollTimer = window.setInterval(() => {
+      void syncInBg(false);
+    }, 45_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void syncInBg(false);
+    };
+    const onOnline = () => {
+      void syncInBg(true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', onOnline);
+    return () => {
+      alive = false;
+      window.clearTimeout(startupTimer);
+      window.clearInterval(pollTimer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [Boolean(boot)]);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackToastTimer.current !== null) window.clearTimeout(feedbackToastTimer.current);
+    };
+  }, []);
+
+  const openFeedbackFromResult = (targetJob: Job, r?: TargetResult) => {
+    const seq = ++feedbackPrefillSeq.current;
+    if (!r) {
+      const cleanErr = scrubText(targetJob.error || error || '');
+      setFeedbackPrefill({
+        seq,
+        kind: 'bug',
+        summary: cleanErr
+          ? tr('检测任务执行失败', '檢測任務執行失敗', 'Detection job failed') +
+            `: ${cleanErr.slice(0, 60)}`
+          : tr('检测任务异常反馈', '檢測任務異常回饋', 'Detection job issue'),
+        description: [
+          tr('检测类型：', '檢測類型：', 'Detection type: ') +
+            methodLabel(targetJob.config.method, t.locale),
+          tr('任务状态：', '任務狀態：', 'Job state: ') + stateLabel(t, targetJob.state),
+          cleanErr ? tr('脱敏报错：', '脫敏報錯：', 'Redacted error: ') + cleanErr : '',
+          '',
+          tr('补充说明（可自由编辑）：', '補充說明（可自由編輯）：', 'Additional notes (editable):'),
+        ]
+          .filter((x, i, arr) => x || (i > 0 && arr[i - 1]))
+          .join('\n'),
+        jobId: targetJob.id,
+        contextLabel: `${methodLabel(targetJob.config.method, t.locale)} · ${stateLabel(t, targetJob.state)}`,
+        recentError: cleanErr || undefined,
+        initialTab: 'new',
+      });
+      setFeedbackOpen(true);
+      return;
+    }
+
+    const firstSampleErr = r.samples.find((s) => s.error)?.error || '';
+    const cleanErr = scrubText(r.error || firstSampleErr || '');
+    const httpStatuses = Array.from(
+      new Set(r.provenance.map((p) => p.httpStatus).filter((x): x is number => typeof x === 'number')),
+    );
+    const verdictStatus = r.verdict?.override?.status ?? r.verdict?.automatic;
+    const verdictLabelMap: Record<string, string> = {
+      normal: tr('正常', '正常', 'Normal'),
+      degraded: tr('疑似降智', '疑似降智', 'Degraded'),
+      failed: tr('失败', '失敗', 'Failed'),
+      pending: tr('待确认', '待確認', 'Pending'),
+    };
+    const failureKind = r.verdict?.failure ?? (r.service && r.service !== 'error' ? r.service : undefined);
+    const isErr = r.state === 'failed' || Boolean(r.error) || verdictStatus === 'failed' || r.service === 'error';
+    const kind: FeedbackKind = isErr ? 'bug' : 'false_positive';
+    const methodText = methodLabel(r.strategy ?? r.probeMethod ?? targetJob.config.method, t.locale);
+    const verdictText =
+      (verdictStatus ? verdictLabelMap[verdictStatus] ?? verdictStatus : '') ||
+      r.analysis?.prediction_name ||
+      stateLabel(t, r.state);
+    const summaryText = isErr
+      ? `${r.target.model} ${tr('检测报错', '檢測報錯', 'detection error')}${httpStatuses.length ? ` (HTTP ${httpStatuses.join('/')})` : ''}`
+      : `${r.target.model} ${tr('判定异常 / 疑为误判', '判定異常 / 疑為誤判', 'unexpected verdict / mismatch')}（${verdictText}）`;
+
+    const lines = [
+      `${tr('被检测模型：', '被檢測模型：', 'Model: ')}${r.target.model}`,
+      `${tr('检测类型：', '檢測類型：', 'Method: ')}${methodText} (${r.api})`,
+      `${tr('结果摘要：', '結果摘要：', 'Summary: ')}${verdictText}${failureKind ? ` · ${failureKind}` : ''}${httpStatuses.length ? ` · HTTP ${httpStatuses.join(', ')}` : ''}`,
+    ];
+    if (cleanErr) {
+      lines.push(`${tr('脱敏错误信息：', '脫敏錯誤資訊：', 'Redacted error: ')}${cleanErr}`);
+    }
+    lines.push(
+      '',
+      tr(
+        '期望结果 / 补充说明（可自由编辑）：',
+        '期望結果 / 補充說明（可自由編輯）：',
+        'Expected behavior / notes (editable):',
+      ),
+    );
+
+    setFeedbackPrefill({
+      seq,
+      kind,
+      summary: summaryText.slice(0, 110),
+      description: lines.join('\n'),
+      jobId: targetJob.id,
+      resultId: r.id,
+      contextLabel: `${r.target.model} · ${methodText}`,
+      recentError: cleanErr || undefined,
+      initialTab: 'new',
+    });
+    setFeedbackOpen(true);
+  };
   const [manualModel, setManualModel] = useState('');
   const [manualProvider, setProvider] = useState('');
   const [selected, setSelected] = useState<Target[]>([]);
@@ -1334,12 +1586,68 @@ function App() {
           </button>
           <button
             type="button"
-            className={'icon icon-button' + (feedbackOpen ? ' is-on' : '')}
-            onClick={() => setFeedbackOpen(true)}
-            aria-label={localize(t, '问题反馈', '問題回饋', 'Feedback')}
-            title={localize(t, '问题反馈 / 查看回复', '問題回饋 / 查看回覆', 'Feedback & tickets')}
+            className={'icon icon-button fb-entry-btn' + (feedbackOpen ? ' is-on' : '')}
+            onClick={() => {
+              dismissFeedbackToast();
+              setFeedbackOpen(true);
+            }}
+            aria-label={
+              feedbackSummary.totalUnread > 0
+                ? localize(
+                    t,
+                    `反馈中心（${feedbackSummary.totalUnread} 条未读回复）`,
+                    `回饋中心（${feedbackSummary.totalUnread} 則未讀回覆）`,
+                    `Feedback center (${feedbackSummary.totalUnread} unread replies)`,
+                  )
+                : feedbackSummary.fixedUnseenCount > 0
+                  ? localize(
+                      t,
+                      `反馈中心（${feedbackSummary.fixedUnseenCount} 条已修复进展）`,
+                      `回饋中心（${feedbackSummary.fixedUnseenCount} 則已修復進展）`,
+                      `Feedback center (${feedbackSummary.fixedUnseenCount} fixed updates)`,
+                    )
+                  : localize(t, '反馈中心', '回饋中心', 'Feedback center')
+            }
+            title={
+              feedbackSummary.totalUnread > 0 || feedbackSummary.fixedUnseenCount > 0
+                ? [
+                    localize(t, '反馈中心', '回饋中心', 'Feedback center'),
+                    feedbackSummary.totalUnread > 0
+                      ? localize(
+                          t,
+                          `${feedbackSummary.totalUnread} 条未读回复`,
+                          `${feedbackSummary.totalUnread} 則未讀回覆`,
+                          `${feedbackSummary.totalUnread} unread`,
+                        )
+                      : '',
+                    feedbackSummary.fixedUnseenCount > 0
+                      ? localize(
+                          t,
+                          `${feedbackSummary.fixedUnseenCount} 条已修复`,
+                          `${feedbackSummary.fixedUnseenCount} 則已修復`,
+                          `${feedbackSummary.fixedUnseenCount} fixed`,
+                        )
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                : localize(t, '反馈中心 / 问题反馈与回复', '回饋中心 / 問題回饋與回覆', 'Feedback center & replies')
+            }
           >
             <ChatCircleDots size={15} />
+            {feedbackSummary.totalUnread > 0 && (
+              <span className="fb-entry-badge" aria-hidden="true">
+                {feedbackSummary.totalUnread > 99 ? '99+' : feedbackSummary.totalUnread}
+              </span>
+            )}
+            {feedbackSummary.fixedUnseenCount > 0 && (
+              <span
+                className={
+                  'fb-entry-dot-fixed' + (feedbackSummary.totalUnread > 0 ? ' is-dual' : '')
+                }
+                aria-hidden="true"
+              />
+            )}
           </button>
           <button
             type="button"
@@ -1460,6 +1768,7 @@ function App() {
               onClear={clearHistory}
               clearingHistory={clearingHistory || starting || monitorRunning}
               onVerdict={changeVerdict}
+              onFeedbackResult={openFeedbackFromResult}
             />
           </div>
         ) : section === 'accounts' ? (
@@ -2177,6 +2486,7 @@ function App() {
                   }
                   onRedraw={(rid, idx) => redrawSample(job.id, rid, idx)}
                   onVerdict={(id, status) => changeVerdict(job.id, id, status)}
+                  onFeedbackResult={(r) => openFeedbackFromResult(job, r)}
                 />
               </div>
             )}
@@ -2307,6 +2617,7 @@ function App() {
                           }
                           onRedraw={(rid, idx) => redrawSample(current.id, rid, idx)}
                           onVerdict={(id, status) => changeVerdict(current.id, id, status)}
+                          onFeedbackResult={(r) => openFeedbackFromResult(current, r)}
                         />
                       </div>
                     ) : (
@@ -2351,6 +2662,43 @@ function App() {
           </aside>
         </div>
       )}
+      {feedbackToast && !feedbackOpen && (
+        <div
+          className={'fb-toast' + (feedbackToast.kind === 'fixed' ? ' is-fixed' : '')}
+          role="status"
+          aria-live="polite"
+        >
+          <span
+            className={'fb-toast-dot' + (feedbackToast.kind === 'fixed' ? ' fixed' : '')}
+            aria-hidden="true"
+          />
+          <button
+            type="button"
+            className="fb-toast-body"
+            onClick={() => {
+              const code = feedbackToast.code;
+              dismissFeedbackToast();
+              setFeedbackPrefill({
+                seq: ++feedbackPrefillSeq.current,
+                initialTab: 'mine',
+                openCode: code,
+              });
+              setFeedbackOpen(true);
+            }}
+          >
+            <strong>{feedbackToast.title}</strong>
+            <span>{feedbackToast.subtitle}</span>
+          </button>
+          <button
+            type="button"
+            className="icon icon-button"
+            aria-label={localize(t, '关闭提醒', '關閉提醒', 'Dismiss')}
+            onClick={dismissFeedbackToast}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
       <FeedbackDialog
         open={feedbackOpen}
         onClose={() => setFeedbackOpen(false)}
@@ -2359,6 +2707,10 @@ function App() {
         standalone={standaloneAuto || (!embedded && !boot?.gateway.reachable)}
         recentError={error || undefined}
         lastJobId={job?.id || history[0]?.id}
+        prefill={feedbackPrefill}
+        onSummaryChange={(nextSummary, nextTickets) =>
+          applyFeedbackOverview(nextSummary, nextTickets, false)
+        }
       />
       {aboutOpen && (
         <div
@@ -2414,6 +2766,7 @@ function JobView({
   onRerun,
   onRedraw,
   onVerdict,
+  onFeedbackResult,
 }: {
   job: Job;
   bankModels?: string[];
@@ -2426,6 +2779,7 @@ function JobView({
   onRerun?: () => void;
   onRedraw?: (resultId: string, sampleIndex: number) => Promise<void>;
   onVerdict: (resultId: string, status: ManualVerdict | null) => Promise<void>;
+  onFeedbackResult?: (result?: TargetResult) => void;
 }) {
   const [showExport, setShowExport] = useState(false);
   const [redactExport, setRedactExport] = useState(true);
@@ -2635,8 +2989,18 @@ function JobView({
         </span>
       </div>
       {job.error && (
-        <div className="notice error" role="alert">
-          {job.error}
+        <div className="notice error" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <span>{job.error}</span>
+          {onFeedbackResult && (
+            <button
+              type="button"
+              className="ghost-button fb-result-trigger"
+              onClick={() => onFeedbackResult(undefined)}
+            >
+              <ChatCircleDots size={13} />
+              {localize(t, '反馈此报错', '回饋此報錯', 'Report error')}
+            </button>
+          )}
         </div>
       )}
       <details className="challenge-details">
@@ -2678,6 +3042,7 @@ function JobView({
               : undefined
           }
           onVerdict={terminal(job.state) ? (status) => onVerdict(r.id, status) : undefined}
+          onFeedback={onFeedbackResult ? () => onFeedbackResult(r) : undefined}
         />
       ))}
       {showExport && (
@@ -2765,6 +3130,7 @@ function ResultRow({
   toggle,
   onRedraw,
   onVerdict,
+  onFeedback,
 }: {
   r: TargetResult;
   job?: Job;
@@ -2776,6 +3142,7 @@ function ResultRow({
   toggle: () => void;
   onRedraw?: (sampleIndex: number) => Promise<void>;
   onVerdict?: (status: ManualVerdict | null) => Promise<void>;
+  onFeedback?: () => void;
 }) {
   const regionId = React.useId();
   const [summaryCopied, setSummaryCopied] = useState(false);
@@ -3096,6 +3463,47 @@ function ResultRow({
             <summary>{t.details}</summary>
             <pre>{JSON.stringify({ samples: r.samples, provenance: r.provenance }, null, 2)}</pre>
           </details>
+          {onFeedback && (() => {
+            const vStatus = r.verdict?.override?.status ?? r.verdict?.automatic;
+            const isErr = r.state === 'failed' || Boolean(r.error) || vStatus === 'failed' || r.service === 'error';
+            const isAnomaly =
+              isErr ||
+              vStatus === 'degraded' ||
+              Boolean(r.verdict?.failure) ||
+              (conclusion != null &&
+                ['version-mismatch', 'family-downgrade', 'cross-family', 'not-model'].includes(
+                  conclusion.kind,
+                ));
+            return (
+              <div className="fb-result-footer">
+                <span className="fb-result-footer-hint">
+                  {isErr
+                    ? localize(
+                        t,
+                        '遇到报错或异常？可一键带入脱敏诊断并发起反馈',
+                        '遇到報錯或異常？可一鍵帶入脫敏診斷並發起回饋',
+                        'Hit an error? Start a feedback ticket with redacted diagnostics.',
+                      )
+                    : localize(
+                        t,
+                        '怀疑误判或结果异常？可带入本条结果的脱敏摘要向作者反馈',
+                        '懷疑誤判或結果異常？可帶入本條結果的脫敏摘要向作者回饋',
+                        'Suspect a mismatch? Report this result with a redacted summary.',
+                      )}
+                </span>
+                <button
+                  type="button"
+                  className={'ghost-button fb-result-trigger' + (isAnomaly ? ' is-anomaly' : '')}
+                  onClick={onFeedback}
+                >
+                  <ChatCircleDots size={14} />
+                  {isErr
+                    ? localize(t, '反馈此报错', '回饋此報錯', 'Report error')
+                    : localize(t, '反馈此结果', '回饋此結果', 'Report result')}
+                </button>
+              </div>
+            );
+          })()}
         </div>
       )}
     </div>
@@ -3116,6 +3524,7 @@ function History({
   onClear,
   clearingHistory,
   onVerdict,
+  onFeedbackResult,
 }: {
   history: Job[];
   bankModels?: string[];
@@ -3131,6 +3540,7 @@ function History({
   onRetry: (j: Job, t: Target[]) => void;
   clearingHistory: boolean;
   onVerdict: (jobId: string, resultId: string, status: ManualVerdict | null) => Promise<void>;
+  onFeedbackResult?: (job: Job, result?: TargetResult) => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const [pending, setPending] = useState<'backup' | 'restore'>();
@@ -3520,6 +3930,7 @@ function History({
                       }
                       onRedraw={onRedraw ? (rid, idx) => onRedraw(j.id, rid, idx) : undefined}
                       onVerdict={(id, status) => onVerdict(j.id, id, status)}
+                      onFeedbackResult={onFeedbackResult ? (r) => onFeedbackResult(j, r) : undefined}
                     />
                   </div>
                 )}

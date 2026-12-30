@@ -41,11 +41,16 @@ import { EXTERNAL_PROVIDER, parseExternal, type ExternalRoute } from './external
 import { redactJobForExport } from './export-redact';
 import {
   buildDiagnostics,
+  computeTicketUnread,
+  DEFAULT_FEEDBACK_APP_ID,
   FeedbackStore,
   remoteGetTicket,
+  remoteMarkTicketRead,
   remoteReplyTicket,
   remoteSubmitFeedback,
   resolveFeedbackUrl,
+  scrubText,
+  summarizePublicTickets,
   type FeedbackKind,
   type FeedbackSource,
 } from './feedback';
@@ -1698,15 +1703,57 @@ export async function startServer(input: Options = {}) {
               if (count > 0) historyRevision++;
               response = json({ ok: true, count });
             } else if (path === '/api/feedback' && req.method === 'GET') {
+              const tickets = await feedbackStore.listPublic();
               response = json({
                 configured: Boolean(feedbackUrl),
+                appId: DEFAULT_FEEDBACK_APP_ID,
                 issuesUrl: ISSUES_NEW_URL,
-                tickets: await feedbackStore.listPublic(),
+                tickets,
+                summary: summarizePublicTickets(tickets),
+              });
+            } else if (path === '/api/feedback/sync' && req.method === 'POST') {
+              const rawBody = await boundedText(req, 16 * 1024).catch(() => '');
+              const body = (rawBody ? JSON.parse(rawBody) : {}) as { codes?: string[] };
+              const allSaved = await feedbackStore.listAll();
+              const filterSet =
+                Array.isArray(body.codes) && body.codes.length
+                  ? new Set(body.codes.filter((c): c is string => typeof c === 'string'))
+                  : null;
+              const queue = (filterSet ? allSaved.filter((t) => filterSet.has(t.code)) : allSaved).slice(
+                0,
+                30,
+              );
+              const failedCodes: string[] = [];
+              if (feedbackUrl && queue.length) {
+                const concurrency = Math.min(3, queue.length);
+                let cursor = 0;
+                await Promise.all(
+                  Array.from({ length: concurrency }, async () => {
+                    while (cursor < queue.length) {
+                      const item = queue[cursor++];
+                      try {
+                        const detail = await remoteGetTicket(feedbackUrl, item.code, item.token);
+                        await feedbackStore.applyRemoteDetail(item.code, detail);
+                      } catch {
+                        failedCodes.push(item.code);
+                      }
+                    }
+                  }),
+                );
+              }
+              const tickets = await feedbackStore.listPublic();
+              response = json({
+                configured: Boolean(feedbackUrl),
+                tickets,
+                summary: summarizePublicTickets(tickets),
+                syncedAt: Date.now(),
+                failedCodes,
               });
             } else if (path === '/api/feedback/preview' && req.method === 'POST') {
               const body = (JSON.parse(await boundedText(req, 16 * 1024)) ?? {}) as {
                 source?: FeedbackSource;
                 jobId?: string;
+                resultId?: string;
                 recentError?: string;
               };
               const lastJob = body.jobId
@@ -1720,6 +1767,7 @@ export async function startServer(input: Options = {}) {
                 bankBuiltAt: bank?.builtAt,
                 bankModelCount: bank?.modelCount,
                 lastJob,
+                resultId: typeof body.resultId === 'string' ? body.resultId : undefined,
                 recentError: typeof body.recentError === 'string' ? body.recentError : undefined,
               });
               response = json({ diagnostics });
@@ -1736,6 +1784,7 @@ export async function startServer(input: Options = {}) {
                 includeDiagnostics?: boolean;
                 consent?: boolean;
                 jobId?: string;
+                resultId?: string;
                 recentError?: string;
               };
               if (!body.consent) throw new RequestError('Please confirm upload consent first.', 400);
@@ -1755,56 +1804,190 @@ export async function startServer(input: Options = {}) {
                     bankBuiltAt: bank?.builtAt,
                     bankModelCount: bank?.modelCount,
                     lastJob,
+                    resultId: typeof body.resultId === 'string' ? body.resultId : undefined,
                     recentError: typeof body.recentError === 'string' ? body.recentError : undefined,
                   })
                 : undefined;
+              const cleanSummary = scrubText(
+                typeof body.summary === 'string' ? body.summary.trim() : '',
+              ).slice(0, 120);
+              const cleanDescription = scrubText(
+                typeof body.description === 'string' ? body.description.trim() : '',
+              ).slice(0, 4000);
               const created = await remoteSubmitFeedback(feedbackUrl, {
+                appId: DEFAULT_FEEDBACK_APP_ID,
                 kind,
                 source,
                 version: VERSION,
                 platform: `${process.platform}-${process.arch}`,
-                summary: typeof body.summary === 'string' ? body.summary : '',
-                description: typeof body.description === 'string' ? body.description : '',
-                contact: typeof body.contact === 'string' ? body.contact : '',
+                summary: cleanSummary,
+                description: cleanDescription,
+                contact: typeof body.contact === 'string' ? body.contact.trim().slice(0, 200) : '',
                 diagnostics,
               });
-              await feedbackStore.add({
-                code: created.ticketCode,
-                token: created.token,
-                kind,
-                status: created.status,
-                summary: (typeof body.summary === 'string' ? body.summary.trim() : '').slice(0, 120),
-                createdAt: created.createdAt,
-                updatedAt: created.createdAt,
-                messageCount: 0,
-              });
-              response = json({ ticketCode: created.ticketCode, status: created.status }, 201);
-            } else if (/^\/api\/feedback\/(FP-[A-Z0-9]{4}-[A-Z0-9]{4})(?:\/(reply))?$/.test(path)) {
-              const fm = path.match(/^\/api\/feedback\/(FP-[A-Z0-9]{4}-[A-Z0-9]{4})(?:\/(reply))?$/)!;
-              if (!feedbackUrl) throw new RequestError('Feedback backend is not configured.', 503);
+              let saveWarning: string | undefined;
+              try {
+                await feedbackStore.add({
+                  code: created.ticketCode,
+                  token: created.token,
+                  appId: created.appId,
+                  kind,
+                  status: created.status,
+                  summary: cleanSummary,
+                  description: cleanDescription,
+                  createdAt: created.createdAt,
+                  updatedAt: created.createdAt,
+                  messageCount: 0,
+                  authorReadAt: null,
+                  authorLastSeen: 0,
+                  lastSeen: 0,
+                  unreadCount: 0,
+                  fixedUnseen: false,
+                  seenFixedUpdatedAt: 0,
+                  lastSyncedAt: Date.now(),
+                  cachedMessages: [],
+                });
+              } catch {
+                saveWarning = '回执凭证本地保存失败，已记录回执码但无法自动拉取后续回复。';
+              }
+              response = json(
+                {
+                  ticketCode: created.ticketCode,
+                  appId: created.appId,
+                  status: created.status,
+                  createdAt: created.createdAt,
+                  ...(saveWarning ? { saveWarning } : {}),
+                },
+                201,
+              );
+            } else if (
+              /^\/api\/feedback\/(FP-[A-Z0-9]{4}-[A-Z0-9]{4})(?:\/(reply|read|ack-progress))?$/.test(
+                path,
+              )
+            ) {
+              const fm = path.match(
+                /^\/api\/feedback\/(FP-[A-Z0-9]{4}-[A-Z0-9]{4})(?:\/(reply|read|ack-progress))?$/,
+              )!;
               const saved = await feedbackStore.get(fm[1]);
               if (!saved) throw new RequestError('Ticket not found locally.', 404);
               if (!fm[2] && req.method === 'GET') {
-                const detail = await remoteGetTicket(feedbackUrl, saved.code, saved.token);
+                if (!feedbackUrl) throw new RequestError('Feedback backend is not configured.', 503);
+                try {
+                  const detail = await remoteGetTicket(feedbackUrl, saved.code, saved.token);
+                  const merged = await feedbackStore.applyRemoteDetail(saved.code, detail);
+                  const effectiveLastSeen = merged?.lastSeen ?? detail.lastSeen ?? 0;
+                  const effectiveUnread = merged?.unreadCount ?? detail.unreadCount ?? 0;
+                  response = json({
+                    ...detail,
+                    lastSeen: effectiveLastSeen,
+                    unreadCount: effectiveUnread,
+                    fixedUnseen: merged?.fixedUnseen ?? false,
+                    offline: false,
+                  });
+                } catch (err) {
+                  // Offline fallback: return local cached ticket + messages without exposing token
+                  response = json({
+                    offline: true,
+                    offlineError: gateway.redact(err),
+                    ticket: {
+                      code: saved.code,
+                      appId: saved.appId ?? DEFAULT_FEEDBACK_APP_ID,
+                      kind: saved.kind,
+                      status: saved.status,
+                      summary: saved.summary,
+                      description: saved.description ?? '',
+                      createdAt: saved.createdAt,
+                      updatedAt: saved.updatedAt,
+                    },
+                    messages: saved.cachedMessages ?? [],
+                    ...(saved.authorReadAt !== undefined ? { authorReadAt: saved.authorReadAt } : {}),
+                    ...(saved.authorLastSeen !== undefined
+                      ? { authorLastSeen: saved.authorLastSeen }
+                      : {}),
+                    lastSeen: saved.lastSeen ?? 0,
+                    unreadCount: saved.unreadCount ?? 0,
+                    attachmentsEnabled: Boolean(saved.attachmentsEnabled),
+                    fixedUnseen: saved.fixedUnseen ?? false,
+                  });
+                }
+              } else if (fm[2] === 'read' && req.method === 'POST') {
+                if (!feedbackUrl) throw new RequestError('Feedback backend is not configured.', 503);
+                const body = (JSON.parse(await boundedText(req, 4 * 1024)) ?? {}) as {
+                  messageId?: number;
+                };
+                const messageId = body.messageId;
+                if (typeof messageId !== 'number' || !Number.isSafeInteger(messageId) || messageId < 1) {
+                  throw new RequestError('Invalid messageId.', 400);
+                }
+                let nextLastSeen = Math.max(saved.lastSeen ?? 0, messageId);
+                try {
+                  const res = await remoteMarkTicketRead(
+                    feedbackUrl,
+                    saved.code,
+                    saved.token,
+                    messageId,
+                  );
+                  nextLastSeen = Math.max(nextLastSeen, res.lastSeen);
+                } catch (err) {
+                  // Legacy Echo without /read returns 404/405: still advance local read watermark cleanly
+                  const msg = err instanceof Error ? err.message : '';
+                  if (!/\b(404|405|Not found)\b/i.test(msg)) throw err;
+                }
+                const nextUnread = computeTicketUnread(saved.cachedMessages ?? [], nextLastSeen);
                 await feedbackStore.patch(saved.code, {
-                  status: detail.ticket.status,
-                  updatedAt: detail.ticket.updatedAt,
-                  messageCount: detail.messages.length,
+                  lastSeen: nextLastSeen,
+                  unreadCount: nextUnread,
                 });
-                response = json(detail);
+                const tickets = await feedbackStore.listPublic();
+                response = json({
+                  ok: true,
+                  lastSeen: nextLastSeen,
+                  unreadCount: nextUnread,
+                  summary: summarizePublicTickets(tickets),
+                });
+              } else if (fm[2] === 'ack-progress' && req.method === 'POST') {
+                const rawBody = await boundedText(req, 4 * 1024).catch(() => '');
+                const body = (rawBody ? JSON.parse(rawBody) : {}) as { updatedAt?: number };
+                const ackAt =
+                  typeof body.updatedAt === 'number' && Number.isFinite(body.updatedAt)
+                    ? body.updatedAt
+                    : saved.updatedAt;
+                await feedbackStore.patch(saved.code, {
+                  fixedUnseen: false,
+                  seenFixedUpdatedAt: Math.max(saved.seenFixedUpdatedAt ?? 0, ackAt),
+                });
+                const tickets = await feedbackStore.listPublic();
+                response = json({
+                  ok: true,
+                  fixedUnseen: false,
+                  summary: summarizePublicTickets(tickets),
+                });
               } else if (fm[2] === 'reply' && req.method === 'POST') {
+                if (!feedbackUrl) throw new RequestError('Feedback backend is not configured.', 503);
                 const body = (JSON.parse(await boundedText(req, 16 * 1024)) ?? {}) as {
                   body?: string;
                 };
-                const res = await remoteReplyTicket(
-                  feedbackUrl,
-                  saved.code,
-                  saved.token,
-                  typeof body.body === 'string' ? body.body : '',
-                );
+                const cleanBody = scrubText(
+                  typeof body.body === 'string' ? body.body.trim() : '',
+                ).slice(0, 2000);
+                if (!cleanBody) throw new RequestError('Reply body is required.', 400);
+                const res = await remoteReplyTicket(feedbackUrl, saved.code, saved.token, cleanBody);
+                const nextMsgs = [
+                  ...(saved.cachedMessages ?? []),
+                  {
+                    ...(res.messageId !== undefined ? { id: res.messageId } : {}),
+                    author: 'user' as const,
+                    body: cleanBody,
+                    created_at: res.createdAt,
+                  },
+                ];
                 await feedbackStore.patch(saved.code, {
                   status: res.status,
                   updatedAt: res.createdAt,
+                  messageCount: nextMsgs.length,
+                  ...(res.messageId !== undefined ? { latestUserMessageId: res.messageId } : {}),
+                  ...(res.status !== 'fixed' ? { fixedUnseen: false } : {}),
+                  cachedMessages: nextMsgs,
                 });
                 response = json(res, 201);
               } else {
