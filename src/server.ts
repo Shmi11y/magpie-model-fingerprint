@@ -43,6 +43,8 @@ import {
   buildDiagnostics,
   computeTicketUnread,
   DEFAULT_FEEDBACK_APP_ID,
+  DEFAULT_FEEDBACK_SUBMIT_TIMEOUT_MS,
+  FeedbackNetworkError,
   FeedbackStore,
   remoteGetTicket,
   remoteMarkTicketRead,
@@ -63,7 +65,7 @@ import {
   type RemoteBank,
 } from './reference-bank';
 import { serviceIdentity, VERSION } from './service-identity';
-import { createJob, runJob } from './detector';
+import { computeSampleLeaders, createJob, isScoreableSample, runJob } from './detector';
 import { addAccountVerdicts, MANUAL_VERDICTS } from './verdict';
 import { presetInput, Presets } from './presets';
 import { readPolicy, reserveRound, nextRound, permittedTime } from './monitor-policy';
@@ -131,6 +133,10 @@ export async function startServer(input: Options = {}) {
     join(opt.dataDir, opt.demo ? 'demo-feedback-tickets.json' : 'feedback-tickets.json'),
   );
   const feedbackUrl = resolveFeedbackUrl(opt.feedbackUrl);
+  const feedbackRemoteOpts = {
+    ...(opt.feedbackTimeoutMs !== undefined ? { timeoutMs: opt.feedbackTimeoutMs } : {}),
+    ...(opt.feedbackProxy ? { proxy: opt.feedbackProxy } : {}),
+  };
   const ISSUES_NEW_URL = 'https://github.com/Shmi11y/magpie-model-fingerprint/issues/new';
   const local = new LocalData(opt.dataDir, !!opt.demo);
   const gateway = new Gateway(opt.gateway, opt.apiKey);
@@ -1708,6 +1714,7 @@ export async function startServer(input: Options = {}) {
                 configured: Boolean(feedbackUrl),
                 appId: DEFAULT_FEEDBACK_APP_ID,
                 issuesUrl: ISSUES_NEW_URL,
+                submitTimeoutMs: opt.feedbackTimeoutMs ?? DEFAULT_FEEDBACK_SUBMIT_TIMEOUT_MS,
                 tickets,
                 summary: summarizePublicTickets(tickets),
               });
@@ -1732,7 +1739,12 @@ export async function startServer(input: Options = {}) {
                     while (cursor < queue.length) {
                       const item = queue[cursor++];
                       try {
-                        const detail = await remoteGetTicket(feedbackUrl, item.code, item.token);
+                        const detail = await remoteGetTicket(
+                          feedbackUrl,
+                          item.code,
+                          item.token,
+                          feedbackRemoteOpts,
+                        );
                         await feedbackStore.applyRemoteDetail(item.code, detail);
                       } catch {
                         failedCodes.push(item.code);
@@ -1814,17 +1826,21 @@ export async function startServer(input: Options = {}) {
               const cleanDescription = scrubText(
                 typeof body.description === 'string' ? body.description.trim() : '',
               ).slice(0, 4000);
-              const created = await remoteSubmitFeedback(feedbackUrl, {
-                appId: DEFAULT_FEEDBACK_APP_ID,
-                kind,
-                source,
-                version: VERSION,
-                platform: `${process.platform}-${process.arch}`,
-                summary: cleanSummary,
-                description: cleanDescription,
-                contact: typeof body.contact === 'string' ? body.contact.trim().slice(0, 200) : '',
-                diagnostics,
-              });
+              const created = await remoteSubmitFeedback(
+                feedbackUrl,
+                {
+                  appId: DEFAULT_FEEDBACK_APP_ID,
+                  kind,
+                  source,
+                  version: VERSION,
+                  platform: `${process.platform}-${process.arch}`,
+                  summary: cleanSummary,
+                  description: cleanDescription,
+                  contact: typeof body.contact === 'string' ? body.contact.trim().slice(0, 200) : '',
+                  diagnostics,
+                },
+                feedbackRemoteOpts,
+              );
               let saveWarning: string | undefined;
               try {
                 await feedbackStore.add({
@@ -1873,7 +1889,12 @@ export async function startServer(input: Options = {}) {
               if (!fm[2] && req.method === 'GET') {
                 if (!feedbackUrl) throw new RequestError('Feedback backend is not configured.', 503);
                 try {
-                  const detail = await remoteGetTicket(feedbackUrl, saved.code, saved.token);
+                  const detail = await remoteGetTicket(
+                    feedbackUrl,
+                    saved.code,
+                    saved.token,
+                    feedbackRemoteOpts,
+                  );
                   const merged = await feedbackStore.applyRemoteDetail(saved.code, detail);
                   const effectiveLastSeen = merged?.lastSeen ?? detail.lastSeen ?? 0;
                   const effectiveUnread = merged?.unreadCount ?? detail.unreadCount ?? 0;
@@ -1926,6 +1947,7 @@ export async function startServer(input: Options = {}) {
                     saved.code,
                     saved.token,
                     messageId,
+                    feedbackRemoteOpts,
                   );
                   nextLastSeen = Math.max(nextLastSeen, res.lastSeen);
                 } catch (err) {
@@ -1971,7 +1993,13 @@ export async function startServer(input: Options = {}) {
                   typeof body.body === 'string' ? body.body.trim() : '',
                 ).slice(0, 2000);
                 if (!cleanBody) throw new RequestError('Reply body is required.', 400);
-                const res = await remoteReplyTicket(feedbackUrl, saved.code, saved.token, cleanBody);
+                const res = await remoteReplyTicket(
+                  feedbackUrl,
+                  saved.code,
+                  saved.token,
+                  cleanBody,
+                  feedbackRemoteOpts,
+                );
                 const nextMsgs = [
                   ...(saved.cachedMessages ?? []),
                   {
@@ -2088,10 +2116,8 @@ export async function startServer(input: Options = {}) {
                     job.challenges[sampleIdx] = freshChallenge;
                     targetResult.samples[sampleIdx] = nextSample;
                     if (ticket.used) await Promise.race([ticket.done, Bun.sleep(3500)]);
-                    const scoreable = targetResult.samples.filter(
-                      (s) =>
-                        s.state === 'complete' ||
-                        (!job.config.strict && s.state === 'truncated'),
+                    const scoreable = targetResult.samples.filter((s) =>
+                      isScoreableSample(s, job.config.strict),
                     );
                     if (scoreable.length > 0 && engine) {
                       targetResult.analysis = engine.analyze(
@@ -2102,20 +2128,11 @@ export async function startServer(input: Options = {}) {
                         { strict: job.config.strict },
                       );
                       if (targetResult.target.account) {
-                        const leaf = (s: string) => s.trim().toLowerCase().split('/').at(-1);
-                        targetResult.sampleLeaders = targetResult.samples.map((s) => {
-                          if (s.state !== 'complete') return null;
-                          const one = engine.analyze(
-                            [{ text: s.text, expected_count: s.expected_count }],
-                            { strict: false },
-                          );
-                          if (!one.results?.length || !one.used_outputs) return null;
-                          targetResult.referenceFound =
-                            one.results.filter(
-                              (x) => leaf(x.model) === leaf(targetResult.target.model),
-                            ).length === 1;
-                          return one.results[0].model;
-                        });
+                        targetResult.sampleLeaders = computeSampleLeaders(
+                          targetResult,
+                          engine,
+                          job.config.strict,
+                        );
                       }
                     }
                     const mismatch = targetResult.provenance.some((p) => p?.mismatch);
@@ -2359,8 +2376,15 @@ export async function startServer(input: Options = {}) {
           });
         } catch (e) {
           return json(
-            { error: gateway.redact(e) },
-            e instanceof BodyTooLargeError ? 413 : e instanceof RequestError ? e.status : 400,
+            {
+              error: gateway.redact(e),
+              ...(e instanceof FeedbackNetworkError ? { code: `echo_${e.kind}` } : {}),
+            },
+            e instanceof BodyTooLargeError
+              ? 413
+              : e instanceof RequestError || e instanceof FeedbackNetworkError
+                ? e.status
+                : 400,
             cors,
           );
         }

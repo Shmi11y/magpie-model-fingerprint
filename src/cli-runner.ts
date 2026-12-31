@@ -24,11 +24,12 @@ export async function startStandaloneCli(
     console.log(
       [
         'Model Fingerprint (模型指纹)',
-        '  model-fingerprint [--demo] [--standalone] [--no-open] [--port 4389] [--feedback-url URL]',
+        '  model-fingerprint [--demo] [--standalone] [--no-open] [--port 4389] [--feedback-url URL] [--feedback-timeout-ms MS] [--feedback-proxy URL]',
         'Environment:',
         '  MAGPIE_FINGERPRINT_GATEWAY, MAGPIE_FINGERPRINT_API_KEY,',
         '  MAGPIE_FINGERPRINT_DATA_DIR, MAGPIE_FINGERPRINT_BANK_SOURCE,',
-        '  MAGPIE_FINGERPRINT_FEEDBACK_URL',
+        '  MAGPIE_FINGERPRINT_FEEDBACK_URL, MAGPIE_FINGERPRINT_FEEDBACK_TIMEOUT_MS,',
+        '  MAGPIE_FINGERPRINT_FEEDBACK_PROXY',
       ].join('\n'),
     );
     process.exit(0);
@@ -39,12 +40,16 @@ export async function startStandaloneCli(
   };
   const portRaw = readFlag('--port');
   const feedbackUrl = readFlag('--feedback-url');
+  const feedbackTimeoutRaw = readFlag('--feedback-timeout-ms');
+  const feedbackProxy = readFlag('--feedback-proxy');
   const standalone = argv.includes('--standalone') || Boolean(extra.defaultStandalone);
   const service = await startServer({
     demo: argv.includes('--demo'),
     standalone,
     ...(portRaw ? { port: Number(portRaw) } : {}),
     ...(feedbackUrl ? { feedbackUrl } : {}),
+    ...(feedbackTimeoutRaw ? { feedbackTimeoutMs: Number(feedbackTimeoutRaw) } : {}),
+    ...(feedbackProxy ? { feedbackProxy } : {}),
     ...(extra.embeddedUi ? { embeddedUi: extra.embeddedUi } : {}),
   });
   const url = `http://127.0.0.1:${service.port}`;

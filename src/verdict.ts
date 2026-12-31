@@ -1,5 +1,6 @@
 import { ACCOUNT_MONITOR_ID, type AccountVerdict, type Job, type ManualVerdict, type TargetResult } from './types';
 import { failureForResult } from './failure';
+import { canonicalModelId } from './model-id';
 import { gradeReply } from './questions';
 import { probeOutcome } from './probes';
 
@@ -9,7 +10,7 @@ export const NORMAL_MIN = 0.75;
 export const DEVIATION_MAX_EXPECTED = 0.1;
 export const DEVIATION_MIN_ALTERNATIVE = 0.8;
 
-const modelId = (id: string) => id.trim().toLowerCase().split('/').at(-1);
+const modelId = (id: string) => canonicalModelId(id);
 const probability = (value: number | null | undefined): value is number =>
   typeof value === 'number' && value >= 0 && value <= 1;
 

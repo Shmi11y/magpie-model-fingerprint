@@ -1,4 +1,5 @@
 import type { Account, Api, Model } from './types';
+import { canonicalModelId } from './model-id';
 
 /** A direct OpenAI/Anthropic-compatible endpoint tested outside Magpie's routing. */
 export interface ExternalTarget {
@@ -74,10 +75,9 @@ export function parseExternal(input: unknown): {
   };
 }
 
-/** Whether a reference bank lists the model, comparing the last path segment case-insensitively. */
+/** Whether a reference bank lists the model, comparing normalized model IDs. */
 export function bankHasModel(bankModels: readonly string[] | undefined, model: string) {
   if (!bankModels?.length || !model) return undefined;
-  const id = (s: string) => s.trim().toLowerCase().split('/').at(-1);
-  const want = id(model);
-  return bankModels.some((m) => id(m) === want);
+  const want = canonicalModelId(model);
+  return bankModels.some((m) => canonicalModelId(m) === want);
 }

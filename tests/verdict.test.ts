@@ -3,9 +3,12 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { demoHistory } from '../src/demo';
+import { bankHasModel } from '../src/external';
+import { buildFingerprintConclusion, normalizeModelStem } from '../src/fingerprint-verdict';
+import { canonicalModelId, stripModelPrefix } from '../src/model-id';
 import { startServer } from '../src/server';
 import { assessAccount } from '../src/verdict';
-import type { Job } from '../src/types';
+import type { Job, TargetResult } from '../src/types';
 
 test('verdicts use calibrated evidence for the pinned account and exact reference model', () => {
   const [normal, different] = demoHistory().results;
@@ -39,6 +42,89 @@ test('verdicts use calibrated evidence for the pinned account and exact referenc
     automatic: 'pending',
     reason: 'cancelled',
   });
+});
+
+test('channel prefixes (sn-/cn:/zai_) and version separators (- vs .) normalize cleanly while preserving date suffixes', () => {
+  // Prefix stripping & version separator normalization
+  expect(canonicalModelId('raccoon/sn-kimi-k3-2-flash')).toBe('kimi-k3-2-flash');
+  expect(canonicalModelId('kimi-k3.2-flash')).toBe('kimi-k3-2-flash');
+  expect(canonicalModelId('workbuddy-2/cn:kimi-k3.2-flash')).toBe('kimi-k3-2-flash');
+  expect(canonicalModelId('doubao/kimi-k3-2-flash')).toBe('kimi-k3-2-flash');
+  expect(canonicalModelId('provider/zai_glm-4.7')).toBe('glm-4-7');
+  expect(canonicalModelId('provider/zai_glm-4-7')).toBe('glm-4-7');
+  expect(canonicalModelId('provider/cn:sn-kimi-k3-2-flash')).toBe('kimi-k3-2-flash');
+  expect(canonicalModelId('workbuddy-2/cn:deepseek-v4.1-flash')).toBe('deepseek-v4-1-flash');
+
+  // Preserve date suffixes (-1214 vs -1017) & do not corrupt normal models or Ollama tags
+  expect(canonicalModelId('raccoon/sn-deepseek-v4-1-flash-1214')).toBe('deepseek-v4-1-flash-1214');
+  expect(canonicalModelId('deepseek-v4.1-flash-1214')).toBe('deepseek-v4-1-flash-1214');
+  expect(canonicalModelId('deepseek-v4.1-flash-1017')).toBe('deepseek-v4-1-flash-1017');
+  expect(canonicalModelId('deepseek-v4.1-flash-1214')).not.toBe(
+    canonicalModelId('deepseek-v4.1-flash-1017'),
+  );
+  expect(stripModelPrefix('qwen3:latest')).toBe('qwen3:latest');
+  expect(stripModelPrefix('deepseek-r1:70b')).toBe('deepseek-r1:70b');
+  expect(stripModelPrefix('openai/o3-mini')).toBe('o3-mini');
+
+  // bankHasModel recognizes prefixed & dash-versioned targets while distinguishing dates
+  const bank = ['kimi-k3.2-flash', 'deepseek-v4.1-flash', 'deepseek-v4.1-flash-1214', 'glm-4.7'];
+  expect(bankHasModel(bank, 'raccoon/sn-kimi-k3-2-flash')).toBe(true);
+  expect(bankHasModel(bank, 'doubao/kimi-k3-2-flash')).toBe(true);
+  expect(bankHasModel(bank, 'workbuddy-2/cn:kimi-k3.2-flash')).toBe(true);
+  expect(bankHasModel(bank, 'workbuddy-2/cn:deepseek-v4.1-flash')).toBe(true);
+  expect(bankHasModel(bank, 'raccoon/sn-deepseek-v4-1-flash-1214')).toBe(true);
+  expect(bankHasModel(bank, 'provider/zai_glm-4-7')).toBe(true);
+  expect(bankHasModel(bank, 'raccoon/sn-deepseek-v4-1-flash-1017')).toBe(false);
+
+  // assessAccount (analysis-only path, e.g. workbuddy-2/cn:deepseek-v4.1-flash without sampleLeaders)
+  const mkRes = (targetModel: string, topModel: string): TargetResult => ({
+    id: 'r-norm',
+    target: { model: targetModel, account: 'acct-1' },
+    api: 'chat_completions',
+    state: 'completed',
+    samples: [
+      { state: 'complete', text: '1', raw_text: '1', count: 100, expected_count: 100, first_byte_ms: 10, response_model: topModel, response_id: '1', error: null },
+      { state: 'complete', text: '1', raw_text: '1', count: 100, expected_count: 100, first_byte_ms: 10, response_model: topModel, response_id: '2', error: null },
+      { state: 'complete', text: '1', raw_text: '1', count: 100, expected_count: 100, first_byte_ms: 10, response_model: topModel, response_id: '3', error: null },
+    ],
+    provenance: [],
+    analysis: {
+      decision: 'scored',
+      used_outputs: 3,
+      probability_status: 'reference_calibrated',
+      results: [
+        { model: topModel, display_name: topModel, family: 'test', family_name: 'Test', score: 0.9, probability: 0.95 },
+        { model: 'other-model', display_name: 'other-model', family: 'other', family_name: 'Other', score: 0.1, probability: 0.05 },
+      ],
+    } as never,
+    error: null,
+  });
+
+  expect(assessAccount(mkRes('workbuddy-2/cn:deepseek-v4.1-flash', 'deepseek-v4.1-flash'))).toMatchObject({
+    automatic: 'normal',
+    reason: 'match',
+  });
+  expect(assessAccount(mkRes('raccoon/sn-kimi-k3-2-flash', 'kimi-k3.2-flash'))).toMatchObject({
+    automatic: 'normal',
+    reason: 'match',
+  });
+  expect(assessAccount(mkRes('raccoon/sn-deepseek-v4-1-flash-1017', 'deepseek-v4.1-flash-1214'))).toMatchObject({
+    automatic: 'pending',
+    reason: 'missing-reference',
+  });
+
+  // buildFingerprintConclusion & normalizeModelStem
+  expect(normalizeModelStem('raccoon/sn-kimi-k3-2-flash')).toBe('kimi-k3-2-flash');
+  expect(normalizeModelStem('workbuddy-2/cn:deepseek-v4.1-flash-1214')).toBe('deepseek-v4.1-flash');
+  expect(
+    buildFingerprintConclusion(mkRes('raccoon/sn-kimi-k3-2-flash', 'kimi-k3.2-flash'), bank)?.kind,
+  ).toBe('match');
+  expect(
+    buildFingerprintConclusion(
+      mkRes('raccoon/sn-deepseek-v4-1-flash-1017', 'deepseek-v4.1-flash-1214'),
+      ['deepseek-v4.1-flash-1017', 'deepseek-v4.1-flash-1214'],
+    )?.kind,
+  ).toBe('version-mismatch');
 });
 
 test('manual verdict survives restart and export while automatic evidence is preserved', async () => {

@@ -12,15 +12,23 @@ export interface Options {
   demo?: boolean;
   uiDir?: string;
   feedbackUrl?: string;
+  feedbackTimeoutMs?: number;
+  feedbackProxy?: string;
   standalone?: boolean;
   embeddedUi?: Record<string, { mime: string; content: string; base64?: boolean }>;
 }
 export function options(
   input: Options = {},
 ): Required<
-  Omit<Options, 'bankSource' | 'uiDir' | 'feedbackUrl' | 'standalone' | 'embeddedUi'>
+  Omit<
+    Options,
+    'bankSource' | 'uiDir' | 'feedbackUrl' | 'feedbackTimeoutMs' | 'feedbackProxy' | 'standalone' | 'embeddedUi'
+  >
 > &
-  Pick<Options, 'bankSource' | 'uiDir' | 'feedbackUrl' | 'standalone' | 'embeddedUi'> {
+  Pick<
+    Options,
+    'bankSource' | 'uiDir' | 'feedbackUrl' | 'feedbackTimeoutMs' | 'feedbackProxy' | 'standalone' | 'embeddedUi'
+  > {
   const addr = process.env.MAGPIE_ADDR?.replace(/^(0\.0\.0\.0|\[::\]):/, '127.0.0.1:');
   const gateway = (
     input.gateway ||
@@ -48,6 +56,30 @@ export function options(
     if (!['http:', 'https:'].includes(fb.protocol) || fb.username || fb.password || fb.search || fb.hash)
       throw new Error('Feedback URL must be an HTTP(S) URL without credentials, query or fragment.');
   }
+  const rawTimeout =
+    input.feedbackTimeoutMs !== undefined
+      ? String(input.feedbackTimeoutMs)
+      : (process.env.MAGPIE_FINGERPRINT_FEEDBACK_TIMEOUT_MS ?? '').trim();
+  let feedbackTimeoutMs: number | undefined;
+  if (rawTimeout) {
+    const parsed = Number(rawTimeout);
+    if (!Number.isFinite(parsed) || parsed < 2000 || parsed > 60000) {
+      throw new Error('Feedback timeout must be between 2000 and 60000 ms.');
+    }
+    feedbackTimeoutMs = Math.round(parsed);
+  }
+  const rawProxy = (
+    input.feedbackProxy ??
+    process.env.MAGPIE_FINGERPRINT_FEEDBACK_PROXY ??
+    ''
+  ).trim();
+  const feedbackProxy = rawProxy || undefined;
+  if (feedbackProxy) {
+    const px = new URL(feedbackProxy);
+    if (!['http:', 'https:'].includes(px.protocol)) {
+      throw new Error('Feedback proxy must be an HTTP(S) URL.');
+    }
+  }
   const standalone = input.standalone ?? false;
   return {
     syncAliases: input.syncAliases === true,
@@ -68,6 +100,8 @@ export function options(
     demo: input.demo ?? false,
     uiDir: input.uiDir,
     feedbackUrl,
+    feedbackTimeoutMs,
+    feedbackProxy,
     standalone,
     embeddedUi: input.embeddedUi,
   };

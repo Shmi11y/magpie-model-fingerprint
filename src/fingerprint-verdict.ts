@@ -1,4 +1,5 @@
 import type { Analysis, Job, TargetResult } from './types';
+import { canonicalModelId, stripModelPrefix } from './model-id';
 import { auditProtocol, crossCheck, type ProtocolAudit } from './protocol-audit';
 import { stripSecrets } from './secrets';
 
@@ -31,7 +32,7 @@ export interface FingerprintConclusion {
 
 /** Extract a trailing date snapshot suffix (YYYY-MM-DD, YYYYMMDD, or valid -MMDD) if present. */
 export function extractDateSuffix(raw: string): string | null {
-  const leaf = raw.trim().toLowerCase().split('/').at(-1) ?? '';
+  const leaf = stripModelPrefix(raw);
   const ymdDash = /-(20\d{2})-(\d{2})-(\d{2})$/.exec(leaf);
   if (ymdDash) {
     const mm = Number(ymdDash[2]);
@@ -60,9 +61,9 @@ function datesEquivalent(a: string, b: string): boolean {
   return false;
 }
 
-/** Normalize a model ID to compare across provider prefixes and date suffixes. */
+/** Normalize a model ID to compare across provider/channel prefixes and date suffixes. */
 export function normalizeModelStem(raw: string): string {
-  const leaf = raw.trim().toLowerCase().split('/').at(-1) ?? '';
+  const leaf = stripModelPrefix(raw);
   return leaf
     .replace(/-(?:20\d{2}-?\d{2}-?\d{2}|v\d{4}|latest)$/i, '')
     .replace(/[:@]?\d{8}$/, '')
@@ -71,7 +72,7 @@ export function normalizeModelStem(raw: string): string {
 }
 
 function canonicalStem(stem: string): string {
-  return stem.replace(/(\d)\.(\d)/g, '$1-$2');
+  return canonicalModelId(stem);
 }
 
 function stemsMatch(a: string, b: string): boolean {
@@ -122,7 +123,7 @@ export function buildFingerprintConclusion(
   const protocol = auditProtocol(r);
   const targetStem = normalizeModelStem(r.target.model);
   const inBank = bankModels?.length
-    ? bankModels.some((m) => normalizeModelStem(m) === targetStem)
+    ? bankModels.some((m) => stemsMatch(normalizeModelStem(m), targetStem))
     : r.referenceFound;
 
   if (!analysis) return null;

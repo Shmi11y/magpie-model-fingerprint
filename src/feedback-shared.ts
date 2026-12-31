@@ -1,4 +1,4 @@
-export const DEFAULT_FEEDBACK_URL = 'https://shmi1y-feedback.shmi1y.workers.dev';
+export const DEFAULT_FEEDBACK_URL = 'https://feedback.aibujizhan.dpdns.org';
 export const DEFAULT_FEEDBACK_APP_ID = 'magpie-fingerprint';
 
 export type FeedbackKind = 'bug' | 'false_positive' | 'suggestion';

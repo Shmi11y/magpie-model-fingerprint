@@ -262,6 +262,22 @@
   flex-shrink: 0;
 }
 
+.fb-notice-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.fb-notice-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 /* Split-Pane Layout for "My Feedback" */
 .fb-split {
   flex: 1;

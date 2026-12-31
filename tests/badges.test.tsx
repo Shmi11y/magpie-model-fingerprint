@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { nextAlias, sortCodexPool, syncAliases, syncCodexOrder } from '../src/aliases';
 import { Badges, markFor, stripLegacyLabel } from '../src/badges';
 import { RequestBudget } from '../src/budget';
-import { createJob, runJob } from '../src/detector';
+import { computeSampleLeaders, createJob, runJob } from '../src/detector';
 import { combined, executeStrategy } from '../src/strategy';
 import type { Account } from '../src/types';
 import { addAccountVerdicts } from '../src/verdict';
@@ -22,19 +22,27 @@ const model = {
   nativeEndpoints: ['/v1/responses'],
 };
 
-async function check(replies: string[], strict = false, targetAccount = id) {
+async function check(
+  replies: string[],
+  strict = false,
+  targetAccount = id,
+  states?: Array<'complete' | 'truncated' | 'failed'>,
+  targetModel = model,
+  fingerprintRounds?: 1 | 3 | 'auto',
+) {
   const job = createJob(
     {
-      targets: [{ model: model.id, account: targetAccount }],
+      targets: [{ model: targetModel.id, account: targetAccount }],
       api: 'auto',
       effort: 'default',
       serviceTier: 'default',
       strict,
+      ...(fingerprintRounds !== undefined ? { fingerprintRounds } : {}),
       targetParallel: 1,
       sampleParallel: 1,
       deadlineSeconds: 30,
     },
-    [model],
+    [targetModel],
     'test',
     accounts,
   );
@@ -45,7 +53,7 @@ async function check(replies: string[], strict = false, targetAccount = id) {
         const leader = xs.length > 1 ? 'wanted' : xs[0].text;
         return {
           decision: 'partial',
-          used_outputs: xs.length,
+          used_outputs: leader === 'invalid' ? 0 : xs.length,
           results:
             leader === 'invalid'
               ? []
@@ -56,17 +64,19 @@ async function check(replies: string[], strict = false, targetAccount = id) {
     signal: new AbortController().signal,
     sampleEndpoint: () => ({ baseUrl: 'https://test.invalid', apiKey: 'test' }),
     sample: async (_, c) => {
-      const text = replies[i++];
+      const idx = i++;
+      const text = replies[idx];
+      const state = states?.[idx] ?? (text ? 'complete' : 'failed');
       return {
-        state: text ? 'complete' : 'failed',
+        state,
         text,
         raw_text: text,
         count: 300,
         expected_count: c.expected_count,
         first_byte_ms: 1,
-        response_model: 'wanted',
+        response_model: targetModel.name,
         response_id: 'test',
-        error: text ? null : 'HTTP 503',
+        error: state === 'failed' ? 'HTTP 503' : null,
       };
     },
     onUpdate: () => {},
@@ -107,6 +117,127 @@ test('incomplete fingerprints, including strict mode and no results, trigger lim
     r.provenance[0].failure = 'quota';
     expect(markFor(r)).toBeUndefined();
   }
+});
+
+test('non-strict truncated samples participate in sampleLeaders without false run-failed or limited', async () => {
+  // 1. In-bank model with [truncated, truncated, complete] -> normal, NOT run-failed/limited
+  const normalJob = await check(['wanted', 'wanted', 'wanted'], false, id, [
+    'truncated',
+    'truncated',
+    'complete',
+  ]);
+  const normalRes = normalJob.results[0];
+  expect(normalRes.state).toBe('completed');
+  expect(normalRes.sampleLeaders).toEqual(['wanted', 'wanted', 'wanted']);
+  expect(normalRes.verdict?.automatic).toBe('normal');
+  expect(normalRes.verdict?.reason).toBe('match');
+  expect(markFor(normalRes)).toBe('normal');
+
+  // 2. Disagreement on a truncated sample is still caught as degraded
+  const degJob = await check(['other', 'wanted', 'wanted'], false, id, [
+    'truncated',
+    'truncated',
+    'complete',
+  ]);
+  expect(degJob.results[0].sampleLeaders).toEqual(['other', 'wanted', 'wanted']);
+  expect(degJob.results[0].verdict?.automatic).toBe('degraded');
+  expect(markFor(degJob.results[0])).toBe('degraded');
+
+  // 3a. Channel-prefixed & dash-versioned model (raccoon/sn-kimi-k3-2-flash -> kimi-k3.2-flash) matches cleanly!
+  const prefixed = {
+    ...model,
+    id: 'raccoon/sn-kimi-k3-2-flash',
+    name: 'sn-kimi-k3-2-flash',
+    provider: 'raccoon',
+  };
+  const prefixedJob = await check(
+    ['kimi-k3.2-flash', 'kimi-k3.2-flash', 'kimi-k3.2-flash'],
+    false,
+    id,
+    ['truncated', 'truncated', 'complete'],
+    prefixed,
+  );
+  expect(prefixedJob.results[0].state).toBe('completed');
+  expect(prefixedJob.results[0].sampleLeaders).toEqual([
+    'kimi-k3.2-flash',
+    'kimi-k3.2-flash',
+    'kimi-k3.2-flash',
+  ]);
+  expect(prefixedJob.results[0].referenceFound).toBe(true);
+  expect(prefixedJob.results[0].verdict?.automatic).toBe('normal');
+  expect(prefixedJob.results[0].verdict?.reason).toBe('match');
+  expect(markFor(prefixedJob.results[0])).toBe('normal');
+
+  // 3b. Genuinely out-of-bank model -> pending/missing-reference, NOT limited
+  const unbanked = {
+    ...model,
+    id: 'custom/unknown-model-x9',
+    name: 'unknown-model-x9',
+    provider: 'custom',
+  };
+  const unbankedJob = await check(
+    ['kimi-k3.2-flash', 'kimi-k3.2-flash', 'kimi-k3.2-flash'],
+    false,
+    id,
+    ['truncated', 'truncated', 'complete'],
+    unbanked,
+  );
+  expect(unbankedJob.results[0].state).toBe('completed');
+  expect(unbankedJob.results[0].referenceFound).toBe(false);
+  expect(unbankedJob.results[0].verdict?.automatic).toBe('pending');
+  expect(unbankedJob.results[0].verdict?.reason).toBe('missing-reference');
+  expect(markFor(unbankedJob.results[0])).toBeUndefined();
+
+  // 4. Unscorable truncated sample (used_outputs: 0) still fails safely
+  const badTruncJob = await check(['invalid', 'wanted', 'wanted'], false, id, [
+    'truncated',
+    'truncated',
+    'complete',
+  ]);
+  expect(badTruncJob.results[0].sampleLeaders).toEqual([null, 'wanted', 'wanted']);
+  expect(badTruncJob.results[0].verdict?.automatic).toBe('failed');
+  expect(badTruncJob.results[0].verdict?.reason).toBe('run-failed');
+
+  // 5. Auto-escalate (1 -> 3 rounds) under strict: false also accepts truncated samples
+  const escalatedJob = await check(
+    ['other', 'wanted', 'wanted'],
+    false,
+    id,
+    ['truncated', 'truncated', 'complete'],
+    model,
+    'auto',
+  );
+  expect(escalatedJob.results[0].escalatedFrom).toBe(1);
+  expect(escalatedJob.results[0].sampleLeaders).toEqual(['other', 'wanted', 'wanted']);
+  expect(escalatedJob.results[0].verdict?.automatic).toBe('degraded');
+  expect(markFor(escalatedJob.results[0])).toBe('degraded');
+
+  // 6. Strict mode still excludes truncated samples and marks run-failed / limited
+  const strictJob = await check(['wanted', 'wanted', 'wanted'], true, id, [
+    'truncated',
+    'truncated',
+    'complete',
+  ]);
+  expect(strictJob.results[0].state).toBe('failed');
+  expect(strictJob.results[0].sampleLeaders).toEqual([null, null, 'wanted']);
+  expect(strictJob.results[0].verdict?.automatic).toBe('failed');
+  expect(strictJob.results[0].verdict?.reason).toBe('run-failed');
+  expect(markFor(strictJob.results[0])).toBe('limited');
+
+  // 7. Shared redraw helper obeys strict flag consistently
+  const dummyDetector = {
+    analyze: (xs: { text: string }[]) => ({
+      decision: 'partial',
+      used_outputs: xs.length,
+      results: [{ model: xs[0].text }],
+    }),
+  } as never;
+  expect(computeSampleLeaders(normalRes, dummyDetector, false)).toEqual([
+    'wanted',
+    'wanted',
+    'wanted',
+  ]);
+  expect(computeSampleLeaders(normalRes, dummyDetector, true)).toEqual([null, null, 'wanted']);
 });
 
 test('Badges persists status independently, supports legacy alias fallback, same-round priority and recovery', async () => {

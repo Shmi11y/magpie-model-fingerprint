@@ -374,6 +374,75 @@ export class FeedbackStore {
   }
 }
 
+export const DEFAULT_FEEDBACK_SUBMIT_TIMEOUT_MS = 12_000;
+export const DEFAULT_FEEDBACK_QUERY_TIMEOUT_MS = 10_000;
+
+export interface FeedbackRemoteOptions {
+  timeoutMs?: number;
+  proxy?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export class FeedbackNetworkError extends Error {
+  constructor(
+    message: string,
+    readonly kind: 'timeout' | 'network',
+    readonly status: 504 | 502,
+  ) {
+    super(message);
+    this.name = 'FeedbackNetworkError';
+  }
+}
+
+function normalizeRemoteOpts(
+  fetchOrOpts?: typeof fetch | FeedbackRemoteOptions,
+): FeedbackRemoteOptions {
+  if (typeof fetchOrOpts === 'function') return { fetchImpl: fetchOrOpts };
+  return fetchOrOpts ?? {};
+}
+
+async function feedbackFetch(
+  url: string,
+  init: RequestInit,
+  defaultTimeoutMs: number,
+  fetchOrOpts?: typeof fetch | FeedbackRemoteOptions,
+): Promise<Response> {
+  const opts = normalizeRemoteOpts(fetchOrOpts);
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const timeoutMs =
+    typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : defaultTimeoutMs;
+  const reqInit: RequestInit & { proxy?: string } = {
+    ...init,
+    signal: AbortSignal.timeout(timeoutMs),
+    ...(opts.proxy ? { proxy: opts.proxy } : {}),
+  };
+  try {
+    return await fetchImpl(url, reqInit as RequestInit);
+  } catch (err) {
+    const name = err instanceof Error ? err.name : '';
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const isTimeout =
+      name === 'TimeoutError' ||
+      name === 'AbortError' ||
+      /\b(timed?\s*out|timeout|aborted)\b/i.test(rawMsg);
+    if (isTimeout) {
+      const sec = Math.max(1, Math.round(timeoutMs / 1000));
+      throw new FeedbackNetworkError(
+        `连接 Echo 反馈服务超时（${sec}s），当前网络可能无法直连反馈服务。请检查服务器网络/代理，或改用下方「GitHub Issue」/「复制脱敏包」反馈。`,
+        'timeout',
+        504,
+      );
+    }
+    throw new FeedbackNetworkError(
+      '无法连接 Echo 反馈服务，当前网络可能受限或 DNS 异常。请检查服务器网络/代理，或改用下方「GitHub Issue」/「复制脱敏包」反馈。',
+      'network',
+      502,
+    );
+  }
+}
+
 export function resolveFeedbackUrl(configured?: string): string {
   return (configured || DEFAULT_FEEDBACK_URL || '').trim().replace(/\/+$/, '');
 }
@@ -381,7 +450,7 @@ export function resolveFeedbackUrl(configured?: string): string {
 export async function remoteSubmitFeedback(
   baseUrl: string,
   payload: Record<string, unknown>,
-  fetchImpl: typeof fetch = fetch,
+  fetchOrOpts?: typeof fetch | FeedbackRemoteOptions,
 ): Promise<{
   ticketCode: string;
   token: string;
@@ -389,12 +458,16 @@ export async function remoteSubmitFeedback(
   status: FeedbackStatus;
   createdAt: number;
 }> {
-  const res = await fetchImpl(`${baseUrl}/api/feedback`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ appId: DEFAULT_FEEDBACK_APP_ID, ...payload }),
-    signal: AbortSignal.timeout(12000),
-  });
+  const res = await feedbackFetch(
+    `${baseUrl}/api/feedback`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ appId: DEFAULT_FEEDBACK_APP_ID, ...payload }),
+    },
+    DEFAULT_FEEDBACK_SUBMIT_TIMEOUT_MS,
+    fetchOrOpts,
+  );
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${res.status}`);
   const ticketCode = typeof data.ticketCode === 'string' ? data.ticketCode.trim() : '';
@@ -415,12 +488,16 @@ export async function remoteGetTicket(
   baseUrl: string,
   code: string,
   token: string,
-  fetchImpl: typeof fetch = fetch,
+  fetchOrOpts?: typeof fetch | FeedbackRemoteOptions,
 ): Promise<RemoteTicketDetail> {
-  const res = await fetchImpl(`${baseUrl}/api/ticket/${encodeURIComponent(code)}`, {
-    headers: { 'x-ticket-token': token },
-    signal: AbortSignal.timeout(10000),
-  });
+  const res = await feedbackFetch(
+    `${baseUrl}/api/ticket/${encodeURIComponent(code)}`,
+    {
+      headers: { 'x-ticket-token': token },
+    },
+    DEFAULT_FEEDBACK_QUERY_TIMEOUT_MS,
+    fetchOrOpts,
+  );
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${res.status}`);
   const rawTicket = (data.ticket ?? {}) as Record<string, unknown>;
@@ -483,17 +560,21 @@ export async function remoteMarkTicketRead(
   code: string,
   token: string,
   messageId: number,
-  fetchImpl: typeof fetch = fetch,
+  fetchOrOpts?: typeof fetch | FeedbackRemoteOptions,
 ): Promise<{ ok: boolean; lastSeen: number }> {
   if (!Number.isSafeInteger(messageId) || messageId < 1) {
     throw new Error('Invalid messageId.');
   }
-  const res = await fetchImpl(`${baseUrl}/api/ticket/${encodeURIComponent(code)}/read`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-ticket-token': token },
-    body: JSON.stringify({ messageId }),
-    signal: AbortSignal.timeout(10000),
-  });
+  const res = await feedbackFetch(
+    `${baseUrl}/api/ticket/${encodeURIComponent(code)}/read`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-ticket-token': token },
+      body: JSON.stringify({ messageId }),
+    },
+    DEFAULT_FEEDBACK_QUERY_TIMEOUT_MS,
+    fetchOrOpts,
+  );
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${res.status}`);
   return {
@@ -510,14 +591,18 @@ export async function remoteReplyTicket(
   code: string,
   token: string,
   body: string,
-  fetchImpl: typeof fetch = fetch,
+  fetchOrOpts?: typeof fetch | FeedbackRemoteOptions,
 ): Promise<{ ok: boolean; status: FeedbackStatus; createdAt: number; messageId?: number }> {
-  const res = await fetchImpl(`${baseUrl}/api/ticket/${encodeURIComponent(code)}/reply`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-ticket-token': token },
-    body: JSON.stringify({ body }),
-    signal: AbortSignal.timeout(10000),
-  });
+  const res = await feedbackFetch(
+    `${baseUrl}/api/ticket/${encodeURIComponent(code)}/reply`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-ticket-token': token },
+      body: JSON.stringify({ body }),
+    },
+    DEFAULT_FEEDBACK_QUERY_TIMEOUT_MS,
+    fetchOrOpts,
+  );
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${res.status}`);
   return {

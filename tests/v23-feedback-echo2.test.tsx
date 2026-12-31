@@ -3,10 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { options } from '../src/config';
 import {
   buildDiagnostics,
   DEFAULT_FEEDBACK_APP_ID,
+  FeedbackNetworkError,
   FeedbackStore,
+  remoteSubmitFeedback,
   scrubText,
   type FeedbackSummary,
   type PublicTicket,
@@ -812,6 +815,93 @@ describe('Echo 2.0 built-in Feedback Center full lifecycle', () => {
       expect(updated?.authorReadAt).toBe(1400);
       expect(updated?.fixedUnseen).toBe(false);
     } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('Echo timeout & unreachable network errors map to clear 504/502 messages, respect configurable timeout/proxy, and never leak proxy URL', async () => {
+    // 1. Config option validation
+    const opt = options({
+      feedbackTimeoutMs: 5000,
+      feedbackProxy: 'http://user:pass@127.0.0.1:7890',
+    });
+    expect(opt.feedbackTimeoutMs).toBe(5000);
+    expect(opt.feedbackProxy).toBe('http://user:pass@127.0.0.1:7890');
+    expect(() => options({ feedbackTimeoutMs: 500 })).toThrow();
+    expect(() => options({ feedbackTimeoutMs: 90000 })).toThrow();
+    expect(() => options({ feedbackProxy: 'socks5://127.0.0.1:1080' })).toThrow();
+
+    // 2. remoteSubmitFeedback forwards proxy & translates timeout/network errors cleanly
+    let seenProxy: unknown;
+    const timeoutFetch = (async (_url: unknown, init?: RequestInit & { proxy?: string }) => {
+      seenProxy = init?.proxy;
+      const err = new Error('The operation timed out.');
+      err.name = 'TimeoutError';
+      throw err;
+    }) as unknown as typeof fetch;
+
+    let caught: unknown;
+    try {
+      await remoteSubmitFeedback(
+        'https://echo.example.invalid',
+        { summary: 'test', description: 'desc' },
+        { timeoutMs: 4000, proxy: 'http://127.0.0.1:7890', fetchImpl: timeoutFetch },
+      );
+    } catch (e) {
+      caught = e;
+    }
+    expect(seenProxy).toBe('http://127.0.0.1:7890');
+    expect(caught).toBeInstanceOf(FeedbackNetworkError);
+    expect((caught as FeedbackNetworkError).kind).toBe('timeout');
+    expect((caught as FeedbackNetworkError).status).toBe(504);
+    expect((caught as FeedbackNetworkError).message).toContain('超时（4s）');
+    expect((caught as FeedbackNetworkError).message).toContain('GitHub Issue');
+
+    // 3. End-to-end local server returns submitTimeoutMs (never proxy) & 502 on unreachable Echo
+    const dir = await mkdtemp(join(tmpdir(), 'fp-echo-down-'));
+    // Grab an unused ephemeral port by starting and immediately stopping a server
+    const dead = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('ok') });
+    const deadPort = dead.port;
+    dead.stop(true);
+
+    const app = await startServer({
+      port: 0,
+      demo: true,
+      standalone: false,
+      dataDir: dir,
+      feedbackUrl: `http://127.0.0.1:${deadPort}`,
+      feedbackTimeoutMs: 3000,
+    });
+    try {
+      const auth = await getAppAuth(app.port);
+      const meta = (await (
+        await fetch(`http://127.0.0.1:${app.port}/api/feedback`, { headers: auth })
+      ).json()) as Record<string, unknown>;
+      expect(meta.submitTimeoutMs).toBe(3000);
+      expect(meta.feedbackProxy).toBeUndefined();
+      expect(meta.issuesUrl).toBe(
+        'https://github.com/Shmi11y/magpie-model-fingerprint/issues/new',
+      );
+
+      const failRes = await fetch(`http://127.0.0.1:${app.port}/api/feedback`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({
+          kind: 'bug',
+          source: 'magpie',
+          summary: 'Unreachable test',
+          description: 'Echo down test',
+          includeDiagnostics: false,
+          consent: true,
+        }),
+      });
+      expect(failRes.status).toBe(502);
+      const failBody = (await failRes.json()) as { error: string; code: string };
+      expect(failBody.code).toBe('echo_network');
+      expect(failBody.error).toContain('无法连接 Echo 反馈服务');
+      expect(failBody.error).toContain('GitHub Issue');
+    } finally {
+      await app.close();
       await rm(dir, { recursive: true, force: true });
     }
   });

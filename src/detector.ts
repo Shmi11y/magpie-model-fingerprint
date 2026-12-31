@@ -6,6 +6,7 @@ import {
   type Sample,
 } from '../vendor/lmfpd-sdk/index.js';
 import { resolveAccount } from './accounts';
+import { canonicalModelId } from './model-id';
 import { MAX_TARGETS, questionVersion } from './types';
 import { readSettings } from './run-settings';
 import { prompts } from './probes';
@@ -246,6 +247,29 @@ function cancelledSample(
   return { ...queuedSample(challenge), state: 'cancelled', error: message };
 }
 
+export function isScoreableSample(sample: Pick<Sample, 'state'>, strict: boolean): boolean {
+  return sample.state === 'complete' || (!strict && sample.state === 'truncated');
+}
+
+export function computeSampleLeaders(
+  result: TargetResult,
+  detector: Detector,
+  strict: boolean,
+): (string | null)[] {
+  const targetId = canonicalModelId(result.target.model);
+  return result.samples.map((sample) => {
+    if (!isScoreableSample(sample, strict)) return null;
+    const one = detector.analyze(
+      [{ text: sample.text, expected_count: sample.expected_count }],
+      { strict: false },
+    );
+    if (!one.results?.length || !one.used_outputs) return null;
+    result.referenceFound =
+      one.results.filter((x) => canonicalModelId(x.model) === targetId).length === 1;
+    return one.results[0].model;
+  });
+}
+
 async function update(deps: RunDeps): Promise<void> {
   await deps.onUpdate();
 }
@@ -339,11 +363,10 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
       let cancelled = result.samples.some((sample) => sample.state === 'cancelled');
       const aborted = deps.signal.aborted;
       let mismatch = result.provenance.some((item) => item.mismatch);
-      const scoreable = result.samples.filter(
-        (sample) =>
-          sample.state === 'complete' || (!job.config.strict && sample.state === 'truncated'),
+      const scoreable = result.samples.filter((sample) =>
+        isScoreableSample(sample, job.config.strict),
       );
-      // Score individual replies locally, including completed replies from an incomplete round.
+      // Score individual replies locally, including accepted replies from an incomplete round.
       if (
         result.target.account &&
         !result.probeMethod &&
@@ -352,19 +375,7 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
         !cancelled &&
         !mismatch
       ) {
-        const detector = deps.detector;
-        const id = (s: string) => s.trim().toLowerCase().split('/').at(-1);
-        result.sampleLeaders = result.samples.map((sample) => {
-          if (sample.state !== 'complete') return null;
-          const one = detector.analyze(
-            [{ text: sample.text, expected_count: sample.expected_count }],
-            { strict: false },
-          );
-          if (!one.results?.length || !one.used_outputs) return null;
-          result.referenceFound =
-            one.results.filter((x) => id(x.model) === id(result.target.model)).length === 1;
-          return one.results[0].model;
-        });
+        result.sampleLeaders = computeSampleLeaders(result, deps.detector, job.config.strict);
       }
       let strictInvalid =
         !result.probeMethod &&
@@ -479,8 +490,8 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
               result.analysis = null;
               result.error = 'Strict mode requires three complete, untruncated samples.';
             } else {
-              const rescored = result.samples.filter(
-                (s) => s.state === 'complete' || (!job.config.strict && s.state === 'truncated'),
+              const rescored = result.samples.filter((s) =>
+                isScoreableSample(s, job.config.strict),
               );
               if (rescored.length > 0) {
                 result.analysis = deps.detector.analyze(
@@ -488,20 +499,11 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
                   { strict: job.config.strict },
                 );
                 if (result.target.account) {
-                  const det = deps.detector;
-                  const leaf = (s: string) => s.trim().toLowerCase().split('/').at(-1);
-                  result.sampleLeaders = result.samples.map((s) => {
-                    if (s.state !== 'complete') return null;
-                    const one = det.analyze(
-                      [{ text: s.text, expected_count: s.expected_count }],
-                      { strict: false },
-                    );
-                    if (!one.results?.length || !one.used_outputs) return null;
-                    result.referenceFound =
-                      one.results.filter((x) => leaf(x.model) === leaf(result.target.model))
-                        .length === 1;
-                    return one.results[0].model;
-                  });
+                  result.sampleLeaders = computeSampleLeaders(
+                    result,
+                    deps.detector,
+                    job.config.strict,
+                  );
                 }
               }
             }

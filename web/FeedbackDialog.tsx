@@ -18,7 +18,6 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { copyText } from './clipboard';
-import { embedded } from './magpie';
 import {
   scrubText,
   type FeedbackAttachment,
@@ -49,6 +48,7 @@ export interface FeedbackListResponse {
   configured: boolean;
   appId?: string;
   issuesUrl: string;
+  submitTimeoutMs?: number;
   tickets: PublicTicket[];
   summary: FeedbackSummary;
   syncedAt?: number;
@@ -146,6 +146,7 @@ export function FeedbackDialog({
   const [issuesUrl, setIssuesUrl] = useState(
     'https://github.com/Shmi11y/magpie-model-fingerprint/issues/new',
   );
+  const [submitTimeoutMs, setSubmitTimeoutMs] = useState(12000);
   const [tickets, setTickets] = useState<PublicTicket[]>([]);
   const [summaryStats, setSummaryStats] = useState<FeedbackSummary>({
     totalCount: 0,
@@ -170,9 +171,15 @@ export function FeedbackDialog({
   const [previewJson, setPreviewJson] = useState('');
   const [showPreview, setShowPreview] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [submitRemainSec, setSubmitRemainSec] = useState<number | null>(null);
+  const [submitFailed, setSubmitFailed] = useState(false);
   const [copiedDiag, setCopiedDiag] = useState(false);
   const [receipt, setReceipt] = useState<{ code: string; warning?: string } | null>(null);
-  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [notice, setNotice] = useState<{
+    ok: boolean;
+    text: string;
+    fallbackActions?: boolean;
+  } | null>(null);
 
   // Detail & conversation state
   const [activeCode, setActiveCode] = useState('');
@@ -203,6 +210,9 @@ export function FeedbackDialog({
   const applyListState = useCallback((res: FeedbackListResponse) => {
     setConfigured(res.configured);
     if (res.issuesUrl) setIssuesUrl(res.issuesUrl);
+    if (typeof res.submitTimeoutMs === 'number' && res.submitTimeoutMs >= 2000) {
+      setSubmitTimeoutMs(res.submitTimeoutMs);
+    }
     setTickets(res.tickets);
     setSummaryStats(res.summary);
     if (res.syncedAt) setLastSyncedAt(res.syncedAt);
@@ -616,6 +626,37 @@ export function FeedbackDialog({
     }
   };
 
+  const githubIssueHref = useMemo(() => {
+    const cleanTitle = scrubText(summary.trim());
+    const cleanDesc = scrubText(description.trim());
+    const titleParam = cleanTitle ? `[${kind}] ${cleanTitle}` : `[${kind}] `;
+    const bodyLines = [
+      cleanDesc || tr('（请补充复现步骤与现象）', '（請補充重現步驟與現象）', '(Please add details)'),
+      '',
+      tr(
+        '<!-- 可点击插件内「复制脱敏包」后粘贴到此处 -->',
+        '<!-- 可點擊外掛內「複製脫敏包」後貼上到此處 -->',
+        '<!-- Click "Copy diagnostics" in the plugin and paste below -->',
+      ),
+    ];
+    const bodyParam = bodyLines.join('\n').slice(0, 1800);
+    return `${issuesUrl}?title=${encodeURIComponent(titleParam)}&body=${encodeURIComponent(bodyParam)}`;
+  }, [description, issuesUrl, kind, summary, tr]);
+
+  useEffect(() => {
+    if (!submitting) {
+      setSubmitRemainSec(null);
+      return;
+    }
+    const deadline = Date.now() + submitTimeoutMs;
+    const tick = () => {
+      setSubmitRemainSec(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+    };
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [submitTimeoutMs, submitting]);
+
   const submit = async () => {
     if (submitting) return;
     if (!summary.trim() || !description.trim()) {
@@ -665,6 +706,7 @@ export function FeedbackDialog({
       setSummary('');
       setDescription('');
       setConsent(false);
+      setSubmitFailed(false);
       setScopedJobId(undefined);
       setScopedResultId(undefined);
       setScopedError(undefined);
@@ -674,7 +716,16 @@ export function FeedbackDialog({
       setReceipt({ code: res.ticketCode, warning: res.saveWarning });
       await loadLocalList();
     } catch (e) {
-      setNotice({ ok: false, text: e instanceof Error ? e.message : String(e) });
+      setSubmitFailed(true);
+      const raw = e instanceof Error ? e.message : String(e);
+      const text = /\b(timed?\s*out|timeout|aborted|fetch failed|unable to connect)\b/i.test(raw)
+        ? tr(
+            `连接 Echo 超时或不可达（${raw}），请检查服务器网络/代理，或改用下方 GitHub Issue / 复制脱敏包。`,
+            `連線 Echo 逾時或無法存取（${raw}），請檢查伺服器網路/代理，或改用下方 GitHub Issue / 複製脫敏包。`,
+            `Could not reach Echo (${raw}). Check server network/proxy or use GitHub Issue / Copy diagnostics below.`,
+          )
+        : raw;
+      setNotice({ ok: false, text, fallbackActions: true });
     } finally {
       setSubmitting(false);
     }
@@ -930,8 +981,37 @@ export function FeedbackDialog({
         <div className="fb-body-shell">
           {notice && (
             <div className="fb-banner-wrap">
-              <div className={'notice ' + (notice.ok ? 'ok' : 'error')} role="status">
+              <div className={'notice fb-notice-row ' + (notice.ok ? 'ok' : 'error')} role="status">
                 <span>{notice.text}</span>
+                {notice.fallbackActions && (
+                  <div className="fb-notice-actions">
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      onClick={() => void copyDiagnostics()}
+                    >
+                      {copiedDiag ? <Check size={13} /> : <Clipboard size={13} />}
+                      {copiedDiag
+                        ? tr('已复制脱敏包', '已複製脫敏包', 'Copied')
+                        : tr('复制脱敏包', '複製脫敏包', 'Copy diagnostics')}
+                    </button>
+                    <a
+                      className="ghost-button"
+                      href={githubIssueHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{
+                        textDecoration: 'none',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                      }}
+                    >
+                      {tr('前往 GitHub Issue', '前往 GitHub Issue', 'GitHub Issue')}{' '}
+                      <ArrowSquareOut size={13} />
+                    </a>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1517,10 +1597,10 @@ export function FeedbackDialog({
                       ? tr('已复制脱敏包', '已複製脫敏包', 'Copied')
                       : tr('复制脱敏包', '複製脫敏包', 'Copy diagnostics')}
                   </button>
-                  {!configured && !embedded && (
+                  {(!configured || submitFailed) && (
                     <a
                       className="ghost-button"
-                      href={`${issuesUrl}?title=${encodeURIComponent(summary)}`}
+                      href={githubIssueHref}
                       target="_blank"
                       rel="noopener noreferrer"
                       style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 5 }}
@@ -1539,7 +1619,13 @@ export function FeedbackDialog({
                 >
                   <PaperPlaneTilt size={14} />
                   {submitting
-                    ? tr('提交中…', '提交中…', 'Sending…')
+                    ? submitRemainSec && submitRemainSec > 0
+                      ? tr(
+                          `提交中（${submitRemainSec}s）…`,
+                          `提交中（${submitRemainSec}s）…`,
+                          `Sending (${submitRemainSec}s)…`,
+                        )
+                      : tr('等待响应…', '等待回應…', 'Waiting…')
                     : tr('提交反馈', '提交回饋', 'Send feedback')}
                 </button>
               </div>
