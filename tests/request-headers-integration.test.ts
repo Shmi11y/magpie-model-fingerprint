@@ -161,3 +161,148 @@ test('batch headers reach every sampler protocol but never metadata, another run
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('built-in headerPreset persists safely for one-click re-run while modified custom headers do not', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'fingerprint-header-preset-'));
+  const seen: { userAgent: string | null; originator: string | null; custom: string | null }[] = [];
+  const gateway = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (req.method === 'POST') {
+        seen.push({
+          userAgent: req.headers.get('user-agent'),
+          originator: req.headers.get('originator'),
+          custom: req.headers.get('x-client-name'),
+        });
+        const chunk = (data: unknown) => `data: ${JSON.stringify(data)}\n\n`;
+        const body =
+          chunk({ type: 'response.output_text.delta', delta: '1, 2, 3' }) +
+          chunk({
+            type: 'response.completed',
+            response: { id: 'test', model: 'gpt-6.3-astra', status: 'completed' },
+          });
+        return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+      }
+      return path === '/v1/models'
+        ? Response.json({
+            data: [{ id: 'ker/gpt-6.3-astra', native_endpoints: ['/v1/responses'] }],
+          })
+        : Response.json({ data: [] });
+    },
+  });
+  let service: Awaited<ReturnType<typeof startServer>> | undefined;
+  try {
+    await mkdir(join(dir, 'ui'));
+    await writeFile(join(dir, 'ui/index.html'), '<head></head>');
+    await writeFile(join(dir, 'reference.bin'), cacheFixture());
+    service = await startServer({
+      port: 0,
+      dataDir: dir,
+      uiDir: join(dir, 'ui'),
+      gateway: `http://127.0.0.1:${gateway.port}`,
+      apiKey: 'gateway-key',
+      bankSource: 'http://127.0.0.1:9/',
+    });
+    const base = `http://127.0.0.1:${service.port}`;
+    const html = await (await fetch(base)).text();
+    const token = JSON.parse(html.match(/window\.__FINGERPRINT__=(.*?)<\/script>/)![1]).token;
+    const api = (path: string, init: RequestInit = {}) =>
+      fetch(`${base}/api/${path}`, {
+        ...init,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      });
+    const waitDone = async (id: string) => {
+      for (let attempt = 0; attempt < 500; attempt++) {
+        const job = await (await api(`jobs/${id}`)).json();
+        if (!['queued', 'running'].includes(job.state)) return job;
+        await Bun.sleep(10);
+      }
+      throw new Error('job did not finish');
+    };
+
+    // Unknown preset is rejected cleanly with 400
+    const invalidRes = await api('jobs', {
+      method: 'POST',
+      body: JSON.stringify({
+        targets: [{ model: 'ker/gpt-6.3-astra' }],
+        api: 'responses',
+        effort: '',
+        serviceTier: 'default',
+        strict: false,
+        targetParallel: 1,
+        sampleParallel: 1,
+        fingerprintRounds: 1,
+        deadlineSeconds: 10,
+        headerPreset: 'does-not-exist',
+      }),
+    });
+    expect(invalidRes.status).toBe(400);
+
+    // 1. Run with built-in codex-cli preset (without explicit headers) -> resolves preset headers & persists headerPreset
+    const res1 = await api('jobs', {
+      method: 'POST',
+      body: JSON.stringify({
+        targets: [{ model: 'ker/gpt-6.3-astra' }],
+        api: 'responses',
+        effort: '',
+        serviceTier: 'default',
+        strict: false,
+        targetParallel: 1,
+        sampleParallel: 1,
+        fingerprintRounds: 1,
+        deadlineSeconds: 10,
+        headerPreset: 'codex-cli',
+      }),
+    });
+    expect(res1.status).toBe(202);
+    const job1 = await waitDone((await res1.json()).id);
+    expect(job1.config.headerPreset).toBe('codex-cli');
+    expect(job1.config.headerNames).toEqual(['user-agent', 'originator']);
+    expect(seen[0]?.userAgent).toContain('codex_cli_rs/');
+    expect(seen[0]?.originator).toBe('codex_cli_rs');
+
+    // 2. One-click re-run via ?targeted=1 passing job1.config (no raw headers) replays codex-cli seamlessly
+    const res2 = await api('jobs?targeted=1', {
+      method: 'POST',
+      body: JSON.stringify({ ...job1.config, headerNames: undefined }),
+    });
+    expect(res2.status).toBe(202);
+    const job2 = await waitDone((await res2.json()).id);
+    expect(job2.config.headerPreset).toBe('codex-cli');
+    expect(job2.config.headerNames).toEqual(['user-agent', 'originator']);
+    expect(seen[1]?.userAgent).toContain('codex_cli_rs/');
+    expect(seen[1]?.originator).toBe('codex_cli_rs');
+
+    // 3. Tampered custom headers alongside headerPreset drop headerPreset and never persist secret values
+    const res3 = await api('jobs', {
+      method: 'POST',
+      body: JSON.stringify({
+        targets: [{ model: 'ker/gpt-6.3-astra' }],
+        api: 'responses',
+        effort: '',
+        serviceTier: 'default',
+        strict: false,
+        targetParallel: 1,
+        sampleParallel: 1,
+        fingerprintRounds: 1,
+        deadlineSeconds: 10,
+        headerPreset: 'codex-cli',
+        headers: { 'User-Agent': 'custom-client/9.9', 'X-Client-Name': 'ephemeral-secret' },
+      }),
+    });
+    expect(res3.status).toBe(202);
+    const job3 = await waitDone((await res3.json()).id);
+    expect(job3.config.headerPreset).toBeUndefined();
+    expect(job3.config.headerNames).toEqual(['user-agent', 'x-client-name']);
+    expect(seen[2]?.custom).toBe('ephemeral-secret');
+    expect(await readFile(join(dir, 'jobs', `${job3.id}.json`), 'utf8')).not.toContain(
+      'ephemeral-secret',
+    );
+  } finally {
+    await service?.close();
+    gateway.stop(true);
+    await rm(dir, { recursive: true, force: true });
+  }
+});

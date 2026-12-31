@@ -37,7 +37,9 @@ export function profile({ job, result }: Point) {
     c.headerNames?.length
       ? job.preset?.id === ACCOUNT_MONITOR_ID
         ? c.headerNames.join(',')
-        : job.id
+        : c.headerPreset
+          ? `preset:${c.headerPreset}`
+          : job.id
       : null,
   ]);
 }

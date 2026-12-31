@@ -2,9 +2,31 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { failureCauses } from './failure';
-import type { Account, Badge, Job, TargetResult } from './types';
+import type { Account, Badge, FailureKind, Job, Step, TargetResult } from './types';
 
 const LEGACY_PREFIX = /^(?:🔴限流降智|🟠降智|限流降智|降智)(?: · |$)/u;
+const RATE_LIMIT_CAUSES: ReadonlySet<FailureKind> = new Set([
+  'rate',
+  'limited',
+  'available429',
+]);
+
+function isRateLimitFailure(r: TargetResult): boolean {
+  const f = r.verdict?.failure;
+  if (f && RATE_LIMIT_CAUSES.has(f)) return true;
+  return failureCauses(r).some((c) => RATE_LIMIT_CAUSES.has(c));
+}
+
+function isStepRateLimited(r: TargetResult, s: Step): boolean {
+  if (s.verdict?.failure && RATE_LIMIT_CAUSES.has(s.verdict.failure)) return true;
+  const slice: TargetResult = {
+    ...r,
+    error: s.error ?? null,
+    samples: r.samples.slice(s.start, s.start + s.count),
+    provenance: r.provenance.slice(s.start, s.start + s.count),
+  };
+  return failureCauses(slice).some((c) => RATE_LIMIT_CAUSES.has(c));
+}
 
 export function stripLegacyLabel(name: string): string {
   return name.replace(LEGACY_PREFIX, '').trim();
@@ -22,13 +44,20 @@ export function markFor(r: TargetResult): Badge | undefined {
     !r.provenance.some((p) => p?.sentAt)
   )
     return;
-  if (v.automatic === 'failed' || r.state === 'failed') return 'limited';
+  if (v.automatic === 'failed' || r.state === 'failed') {
+    return isRateLimitFailure(r) ? 'limited' : undefined;
+  }
   if (v.automatic === 'degraded') return 'degraded';
   if (v.automatic === 'normal') return 'normal';
   if (v.probe === 'missed') return 'degraded';
   if (v.probe === 'passed') return 'normal';
   if (r.strategy === 'combo' && r.steps?.length) {
-    if (r.steps.some((s) => s.verdict?.automatic === 'failed' || s.state === 'failed'))
+    if (
+      r.steps.some(
+        (s) =>
+          (s.verdict?.automatic === 'failed' || s.state === 'failed') && isStepRateLimited(r, s),
+      )
+    )
       return 'limited';
     if (
       r.steps.some(

@@ -42,7 +42,7 @@ export function classifyFailure(error: unknown, http?: number): FailureKind | un
     return 'rate';
   if (/timed? out|timeout|deadline exceeded|超时|逾時/.test(text)) return 'timeout';
   if (
-    /usage policy|policy violation|content (?:filter|policy)|prompt was flagged|内容违规|內容違規/.test(
+    /usage policy|policy violation|content (?:filter|policy)|prompt was flagged|model refused|refused the request|内容违规|內容違規/.test(
       text,
     )
   )

@@ -37,6 +37,7 @@ import type {
   Model,
   Preset,
   RunConfig,
+  RunRequest,
   Target,
   TargetResult,
   Updates,
@@ -47,7 +48,12 @@ import { defaultSettings, commonEfforts } from '../src/run-settings';
 import { EffortField, SamplingOptions, ConvertPlan } from './run-options';
 import { resolveAccount } from '../src/accounts';
 import { parseRequestHeaders } from '../src/request-headers';
-import { headerPresets as defaultHeaderPresets, type HeaderPreset } from '../src/header-presets';
+import {
+  headerPresets as defaultHeaderPresets,
+  presetHeaderText,
+  resolveRerunPlan,
+  type HeaderPreset,
+} from '../src/header-presets';
 import { HeaderPresetPicker } from './HeaderPresetPicker';
 import { bankHasModel, type ExternalTarget } from '../src/external';
 import {
@@ -687,6 +693,7 @@ function App() {
   const [manualAccount, setManualAccount] = useState('');
   const [headerText, setHeaderText] = useState('');
   const [headerPresetId, setHeaderPresetId] = useState('');
+  const [rerunNotice, setRerunNotice] = useState('');
   const [syncedPresets, setSyncedPresets] = useState<HeaderPreset[] | null>(null);
   const liveHeaderPresets = syncedPresets ?? boot?.headerPresets ?? defaultHeaderPresets;
   const syncHeaderPresets = async (): Promise<HeaderPreset[] | null> => {
@@ -1034,7 +1041,14 @@ function App() {
     extKey.trim().length > 0 &&
     !/[\r\n\s]/.test(extKey.trim()) &&
     extModelList.length > 0;
-  const startExternal = async (override?: { baseUrl: string; model: string; api?: RunSettings['api'] }) => {
+  const startExternal = async (override?: {
+    baseUrl: string;
+    model: string;
+    api?: RunSettings['api'];
+    settings?: RunSettings;
+    headerPreset?: string;
+    headers?: Record<string, string>;
+  }) => {
     const baseUrl = (override?.baseUrl ?? extUrl).trim();
     const modelsToRun = override ? [override.model] : extModelList;
     const apiMode = (override?.api ?? extApi) as ExternalPreset['api'];
@@ -1044,8 +1058,7 @@ function App() {
       !baseUrl ||
       !key ||
       !modelsToRun.length ||
-      !configValid ||
-      headerConfig.error
+      (!override && (!configValid || headerConfig.error))
     )
       return;
     if (!override) {
@@ -1058,8 +1071,16 @@ function App() {
     }
     setStarting(true);
     setError('');
+    setRerunNotice('');
     stopQueue.current = false;
     try {
+      const runSettings = override?.settings ?? settings;
+      const runPreset = override ? override.headerPreset : headerPresetId || undefined;
+      const runHeaders = override
+        ? override.headers
+        : Object.keys(headerConfig.headers).length
+          ? headerConfig.headers
+          : undefined;
       for (let i = 0; i < modelsToRun.length && !stopQueue.current && pageMounted.current; i++) {
         const modelId = modelsToRun[i];
         if (modelsToRun.length > 1) {
@@ -1073,12 +1094,13 @@ function App() {
           api: apiMode,
         };
         const cfg = {
-          ...settings,
+          ...runSettings,
           api: apiMode,
           effort: '',
           targets: [{ model: `external/${modelId}` }],
           external,
-          ...(Object.keys(headerConfig.headers).length ? { headers: headerConfig.headers } : {}),
+          ...(runPreset ? { headerPreset: runPreset } : {}),
+          ...(runHeaders && Object.keys(runHeaders).length ? { headers: runHeaders } : {}),
         };
         let j = await api<Job>('api/jobs', {
           method: 'POST',
@@ -1114,13 +1136,24 @@ function App() {
     else if (selected[0]?.model) saveLastModel(selected[0].model);
     setStarting(true);
     setError('');
+    setRerunNotice('');
     updatesEpoch.current++;
-    const cfg = plan ?? {
-      ...(allAccounts
-        ? { model: chosenModel, settings, count: targetCount }
-        : { ...settings, targets: selected }),
-      ...(Object.keys(headerConfig.headers).length ? { headers: headerConfig.headers } : {}),
-    };
+    const cfg = plan
+      ? {
+          ...plan,
+          ...(monitor?.policy?.customHeaders
+            ? { headers: monitor.policy.customHeaders }
+            : monitor?.policy?.headerPreset
+              ? { headerPreset: monitor.policy.headerPreset }
+              : {}),
+        }
+      : {
+          ...(allAccounts
+            ? { model: chosenModel, settings, count: targetCount }
+            : { ...settings, targets: selected }),
+          ...(headerPresetId ? { headerPreset: headerPresetId } : {}),
+          ...(Object.keys(headerConfig.headers).length ? { headers: headerConfig.headers } : {}),
+        };
     try {
       const j = await api<Job>(plan || allAccounts ? 'api/jobs?scope=all' : 'api/jobs', {
         method: 'POST',
@@ -1154,12 +1187,14 @@ function App() {
   const quickTest = async (
     targets: Target[],
     method: TestMethod = 'fingerprint',
-    original?: RunSettings,
+    original?: RunConfig | RunSettings,
+    extra?: { headers?: Record<string, string>; headerPreset?: string },
   ) => {
     if (quickBusy || !targets.length) return;
     if (targets[0]?.model) saveLastModel(targets[0].model);
     setStarting(true);
     setError('');
+    setRerunNotice('');
     stopQueue.current = false;
     const count = Math.ceil(targets.length / MAX_TARGETS);
     try {
@@ -1172,20 +1207,29 @@ function App() {
             'Back up and clear some history first.',
           ),
         );
+      const runPreset =
+        extra?.headerPreset ??
+        (original && 'headerPreset' in original ? original.headerPreset : undefined) ??
+        (!original && !monitor?.policy?.customHeaders ? monitor?.policy?.headerPreset || undefined : undefined);
+      const runHeaders =
+        extra?.headers ?? (!original ? monitor?.policy?.customHeaders : undefined);
       for (let i = 0; i < count && !stopQueue.current && pageMounted.current; i++) {
         const batch = targets.slice(i * MAX_TARGETS, (i + 1) * MAX_TARGETS);
         if (count > 1)
           setBatchProgress(localize(t, '批次', '批次', 'Batch') + ' ' + (i + 1) + '/' + count);
-        const config: RunConfig = {
+        const config: RunRequest = {
           ...defaultSettings,
           ...(original ?? monitor?.config),
           account: undefined,
           accountName: undefined,
+          headerNames: undefined,
+          headerPreset: runPreset || undefined,
           targets: batch,
           method,
           deadlineSeconds:
             original?.deadlineSeconds ??
             Math.min(900, Math.max(300, Math.ceil(batch.length / 2) * 75)),
+          ...(runHeaders && Object.keys(runHeaders).length ? { headers: runHeaders } : {}),
         };
         if (
           !original &&
@@ -1218,6 +1262,137 @@ function App() {
       setBatchProgress('');
       setScheduleRefresh((v) => v + 1);
     }
+  };
+  const loadJobIntoManual = (
+    j: Job,
+    targetsOverride?: Target[],
+    reason?: 'temp-headers' | 'external-key',
+  ) => {
+    setProgressOpen(false);
+    setSection('manual');
+    const c = j.config;
+    setConfig({
+      ...defaultSettings,
+      method: c.method ?? 'fingerprint',
+      ...(c.selectedTests ? { selectedTests: [...c.selectedTests] } : {}),
+      ...(c.question ? { question: c.question } : {}),
+      ...(c.auditPercent !== undefined ? { auditPercent: c.auditPercent } : {}),
+      api: c.api,
+      effort: c.effort,
+      serviceTier: c.serviceTier,
+      strict: c.strict,
+      targetParallel: c.targetParallel,
+      sampleParallel: c.sampleParallel,
+      paceSeconds: c.paceSeconds ?? defaultSettings.paceSeconds,
+      fingerprintRounds: c.fingerprintRounds ?? 3,
+      deadlineSeconds: c.deadlineSeconds,
+    });
+    if (c.headerPreset) {
+      const hit = liveHeaderPresets.find((p) => p.id === c.headerPreset);
+      if (hit) {
+        setHeaderPresetId(hit.id);
+        setHeaderText(presetHeaderText(hit));
+      }
+    }
+    if (j.external) {
+      setSourceMode('external');
+      setExtUrl(j.external.baseUrl);
+      setExtModel(j.external.model);
+      setExtApi(c.api);
+    } else {
+      const nextTargets = (targetsOverride?.length ? targetsOverride : c.targets).slice(
+        0,
+        MAX_TARGETS,
+      );
+      setSourceMode('magpie');
+      setScope('pairs');
+      setSelected(nextTargets);
+      const firstModel = models.find((m) => m.id === nextTargets[0]?.model);
+      if (firstModel) setProvider(firstModel.provider);
+    }
+    if (reason === 'temp-headers' || c.headerNames?.length) {
+      setShowManualAdvanced(true);
+    }
+    if (reason === 'external-key') {
+      setRerunNotice(
+        localize(
+          t,
+          '已载入原外部中转地址与参数，请输入 API Key 后点击「开始检测」。',
+          '已載入原外部中轉位址與參數，請輸入 API Key 後點擊「開始檢測」。',
+          'Loaded original external relay settings. Enter the API Key and click Start.',
+        ),
+      );
+    } else {
+      const hdrs = c.headerNames?.join(', ') || '';
+      setRerunNotice(
+        localize(
+          t,
+          `已载入原检测目标与参数。该记录包含未保存值的临时请求头（${hdrs}），请重新选择客户端伪装或填写请求头后点击「开始检测」。`,
+          `已載入原檢測目標與參數。該紀錄包含未儲存值的臨時請求標頭（${hdrs}），請重新選擇用戶端偽裝或填寫請求標頭後點擊「開始檢測」。`,
+          `Loaded original targets and parameters. Re-select the client header preset or re-enter temporary headers (${hdrs}) and click Start.`,
+        ),
+      );
+    }
+  };
+  const getRerunAction = (j: Job, targetsOverride?: Target[]) => {
+    const plan = resolveRerunPlan(j, {
+      extKey,
+      sessionHeaders: headerConfig.headers,
+      monitorCustomHeaders: monitor?.policy?.customHeaders,
+      monitorPresetId: ACCOUNT_MONITOR_ID,
+    });
+    if (plan.mode === 'direct') {
+      return {
+        direct: true,
+        label: localize(t, '原条件复测', '原條件複測', 'Re-run'),
+        title: plan.headerPreset
+          ? localize(
+              t,
+              `保留客户端请求头预设（${plan.headerPreset}）原条件复测`,
+              `保留用戶端請求標頭預設（${plan.headerPreset}）原條件複測`,
+              `Re-run with saved client header preset (${plan.headerPreset})`,
+            )
+          : undefined,
+        run: () => {
+          if (j.external) {
+            void startExternal({
+              baseUrl: j.external.baseUrl,
+              model: j.external.model,
+              api: j.config.api,
+              settings: j.config,
+              headerPreset: plan.headerPreset,
+              headers: plan.headers,
+            });
+          } else {
+            void quickTest(
+              targetsOverride ?? j.config.targets,
+              j.config.method ?? 'fingerprint',
+              j.config,
+              { headerPreset: plan.headerPreset, headers: plan.headers },
+            );
+          }
+        },
+      };
+    }
+    return {
+      direct: false,
+      label: localize(t, '载入条件复测', '載入條件複測', 'Load to re-run'),
+      title:
+        plan.reason === 'external-key'
+          ? localize(
+              t,
+              'API Key 仅保存在内存中，点击载入原条件并重填 API Key',
+              'API Key 僅保存在記憶體中，點擊載入原條件並重填 API Key',
+              'API Key is memory-only; click to load original settings and re-enter it',
+            )
+          : localize(
+              t,
+              '自定义请求头值未落盘保存，点击载入原条件并确认请求头',
+              '自訂請求標頭值未落盤儲存，點擊載入原條件並確認請求標頭',
+              'Temporary custom header values are not stored; click to load original settings',
+            ),
+      run: () => loadJobIntoManual(j, targetsOverride, plan.reason),
+    };
   };
   const cancel = async (id: string) => {
     stopQueue.current = true;
@@ -1754,9 +1929,7 @@ function App() {
             <History
               onRestore={load}
               retentionDays={boot?.retentionDays ?? 0}
-              onRetry={(j, targets) =>
-                quickTest(targets, j.config.method ?? 'fingerprint', j.config)
-              }
+              getRerun={getRerunAction}
               bankModels={boot?.bank?.models}
               history={history}
               t={t}
@@ -1998,6 +2171,19 @@ function App() {
                 )}
               </div>
             </div>
+            {rerunNotice && (
+              <div className="notice demo" role="status">
+                <Info size={16} />
+                <span>{rerunNotice}</span>
+                <button
+                  type="button"
+                  aria-label={localize(t, '关闭提示', '關閉提示', 'Dismiss notice')}
+                  onClick={() => setRerunNotice('')}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            )}
             <section className="list studio-card">
               <div className="studio-row">
                 {isExternal ? (
@@ -2454,42 +2640,29 @@ function App() {
                 </div>
               )}
             </section>
-            {job && job.preset?.id !== ACCOUNT_MONITOR_ID && (
-              <div id="current-results">
-                <JobView
-                  job={job}
-                  bankModels={boot?.bank?.models}
-                  t={t}
-                  expanded={expanded}
-                  setExpanded={setExpanded}
-                  onCancel={() => cancel(job.id)}
-                  onDownload={(redact) => download(job.id, redact)}
-                  onProtect={(next) => toggleProtect(job.id, next)}
-                  onRerun={
-                    !job.config.headerNames?.length
-                      ? job.external
-                        ? extKey.trim()
-                          ? () =>
-                              void startExternal({
-                                baseUrl: job.external!.baseUrl,
-                                model: job.external!.model,
-                                api: job.config.api,
-                              })
-                          : undefined
-                        : () =>
-                            void quickTest(
-                              job.config.targets,
-                              job.config.method ?? 'fingerprint',
-                              job.config,
-                            )
-                      : undefined
-                  }
-                  onRedraw={(rid, idx) => redrawSample(job.id, rid, idx)}
-                  onVerdict={(id, status) => changeVerdict(job.id, id, status)}
-                  onFeedbackResult={(r) => openFeedbackFromResult(job, r)}
-                />
-              </div>
-            )}
+            {job && job.preset?.id !== ACCOUNT_MONITOR_ID && (() => {
+              const rerun = getRerunAction(job);
+              return (
+                <div id="current-results">
+                  <JobView
+                    job={job}
+                    bankModels={boot?.bank?.models}
+                    t={t}
+                    expanded={expanded}
+                    setExpanded={setExpanded}
+                    onCancel={() => cancel(job.id)}
+                    onDownload={(redact) => download(job.id, redact)}
+                    onProtect={(next) => toggleProtect(job.id, next)}
+                    onRerun={rerun.run}
+                    rerunLabel={rerun.label}
+                    rerunTitle={rerun.title}
+                    onRedraw={(rid, idx) => redrawSample(job.id, rid, idx)}
+                    onVerdict={(id, status) => changeVerdict(job.id, id, status)}
+                    onFeedbackResult={(r) => openFeedbackFromResult(job, r)}
+                  />
+                </div>
+              );
+            })()}
           </div>
         ) : null}
       </main>
@@ -2584,43 +2757,30 @@ function App() {
                         })}
                       </div>
                     )}
-                    {current ? (
-                      <div id="current-results">
-                        <JobView
-                          key={current.id}
-                          job={current}
-                          bankModels={boot?.bank?.models}
-                          t={t}
-                          expanded={expanded}
-                          setExpanded={setExpanded}
-                          onCancel={() => cancel(current.id)}
-                          onDownload={(redact) => download(current.id, redact)}
-                          onProtect={(next) => toggleProtect(current.id, next)}
-                          onRerun={
-                            !current.config.headerNames?.length
-                              ? current.external
-                                ? extKey.trim()
-                                  ? () =>
-                                      void startExternal({
-                                        baseUrl: current.external!.baseUrl,
-                                        model: current.external!.model,
-                                        api: current.config.api,
-                                      })
-                                  : undefined
-                                : () =>
-                                    void quickTest(
-                                      current.config.targets,
-                                      current.config.method ?? 'fingerprint',
-                                      current.config,
-                                    )
-                              : undefined
-                          }
-                          onRedraw={(rid, idx) => redrawSample(current.id, rid, idx)}
-                          onVerdict={(id, status) => changeVerdict(current.id, id, status)}
-                          onFeedbackResult={(r) => openFeedbackFromResult(current, r)}
-                        />
-                      </div>
-                    ) : (
+                    {current ? (() => {
+                      const rerun = getRerunAction(current);
+                      return (
+                        <div id="current-results">
+                          <JobView
+                            key={current.id}
+                            job={current}
+                            bankModels={boot?.bank?.models}
+                            t={t}
+                            expanded={expanded}
+                            setExpanded={setExpanded}
+                            onCancel={() => cancel(current.id)}
+                            onDownload={(redact) => download(current.id, redact)}
+                            onProtect={(next) => toggleProtect(current.id, next)}
+                            onRerun={rerun.run}
+                            rerunLabel={rerun.label}
+                            rerunTitle={rerun.title}
+                            onRedraw={(rid, idx) => redrawSample(current.id, rid, idx)}
+                            onVerdict={(id, status) => changeVerdict(current.id, id, status)}
+                            onFeedbackResult={(r) => openFeedbackFromResult(current, r)}
+                          />
+                        </div>
+                      );
+                    })() : (
                       <section className="panel progress-empty">
                         <h3>{localize(t, '暂无检测任务', '暫無檢測任務', 'No active runs')}</h3>
                         <p className="muted-line">
@@ -2764,6 +2924,8 @@ function JobView({
   onDownload,
   onProtect,
   onRerun,
+  rerunLabel,
+  rerunTitle,
   onRedraw,
   onVerdict,
   onFeedbackResult,
@@ -2777,6 +2939,8 @@ function JobView({
   onDownload: (redact?: boolean) => void;
   onProtect?: (next: boolean) => void;
   onRerun?: () => void;
+  rerunLabel?: string;
+  rerunTitle?: string;
   onRedraw?: (resultId: string, sampleIndex: number) => Promise<void>;
   onVerdict: (resultId: string, status: ManualVerdict | null) => Promise<void>;
   onFeedbackResult?: (result?: TargetResult) => void;
@@ -2872,9 +3036,14 @@ function JobView({
                 </button>
               )}
               {onRerun && (
-                <button type="button" className="ghost-button" onClick={onRerun}>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  onClick={onRerun}
+                  title={rerunTitle}
+                >
                   <ArrowClockwise size={15} />
-                  {localize(t, '原条件复测', '原條件複測', 'Re-run')}
+                  {rerunLabel ?? localize(t, '原条件复测', '原條件複測', 'Re-run')}
                 </button>
               )}
               <button className="ghost-button" onClick={() => setShowExport(true)}>
@@ -3512,7 +3681,7 @@ function ResultRow({
 function History({
   onRestore,
   retentionDays,
-  onRetry,
+  getRerun,
   bankModels,
   history,
   t,
@@ -3537,7 +3706,10 @@ function History({
   onClear: () => void;
   onRestore: () => Promise<void>;
   retentionDays: number;
-  onRetry: (j: Job, t: Target[]) => void;
+  getRerun: (
+    j: Job,
+    targets?: Target[],
+  ) => { direct: boolean; label: string; title?: string; run: () => void };
   clearingHistory: boolean;
   onVerdict: (jobId: string, resultId: string, status: ManualVerdict | null) => Promise<void>;
   onFeedbackResult?: (job: Job, result?: TargetResult) => void;
@@ -3886,54 +4058,56 @@ function History({
                     />
                   </button>
                 </div>
-                {open === j.id && (
-                  <div className="history-detail" id={`history-${j.id}`}>
-                    {j.results.some((r) => r.state === 'failed') && (
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        disabled={
-                          clearingHistory ||
-                          !!j.config.headerNames?.length ||
-                          history.some((h) => !terminal(h.state))
-                        }
-                        onClick={() =>
-                          onRetry(
-                            j,
-                            j.results.filter((r) => r.state === 'failed').map((r) => r.target),
-                          )
-                        }
-                      >
-                        {j.config.headerNames?.length
-                          ? tr(
-                              '需重新填写临时请求头',
-                              '需重新填寫臨時請求標頭',
-                              'Re-enter temporary headers',
-                            )
-                          : tr('仅重试失败账号', '僅重試失敗帳號', 'Retry failed only')}{' '}
-                        · {j.results.filter((r) => r.state === 'failed').length}
-                      </button>
-                    )}
-                    <JobView
-                      job={j}
-                      bankModels={bankModels}
-                      t={t}
-                      expanded={expanded}
-                      setExpanded={setExpanded}
-                      onCancel={() => onCancel(j.id)}
-                      onDownload={(redact) => onDownload(j.id, redact)}
-                      onProtect={onProtect ? (next) => onProtect(j.id, next) : undefined}
-                      onRerun={
-                        !j.external && !j.config.headerNames?.length
-                          ? () => onRetry(j, j.config.targets)
-                          : undefined
-                      }
-                      onRedraw={onRedraw ? (rid, idx) => onRedraw(j.id, rid, idx) : undefined}
-                      onVerdict={(id, status) => onVerdict(j.id, id, status)}
-                      onFeedbackResult={onFeedbackResult ? (r) => onFeedbackResult(j, r) : undefined}
-                    />
-                  </div>
-                )}
+                {open === j.id && (() => {
+                  const failedTargets = j.results
+                    .filter((r) => r.state === 'failed')
+                    .map((r) => r.target);
+                  const rerunAll = getRerun(j, j.config.targets);
+                  const rerunFailed = failedTargets.length
+                    ? getRerun(j, failedTargets)
+                    : undefined;
+                  return (
+                    <div className="history-detail" id={`history-${j.id}`}>
+                      {rerunFailed && (
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          disabled={
+                            clearingHistory ||
+                            (rerunFailed.direct && history.some((h) => !terminal(h.state)))
+                          }
+                          title={rerunFailed.title}
+                          onClick={rerunFailed.run}
+                        >
+                          {rerunFailed.direct
+                            ? tr('仅重试失败账号', '僅重試失敗帳號', 'Retry failed only')
+                            : tr(
+                                '载入失败项（确认请求头/密钥）',
+                                '載入失敗項（確認請求標頭/金鑰）',
+                                'Load failed (confirm headers/key)',
+                              )}{' '}
+                          · {failedTargets.length}
+                        </button>
+                      )}
+                      <JobView
+                        job={j}
+                        bankModels={bankModels}
+                        t={t}
+                        expanded={expanded}
+                        setExpanded={setExpanded}
+                        onCancel={() => onCancel(j.id)}
+                        onDownload={(redact) => onDownload(j.id, redact)}
+                        onProtect={onProtect ? (next) => onProtect(j.id, next) : undefined}
+                        onRerun={rerunAll.run}
+                        rerunLabel={rerunAll.label}
+                        rerunTitle={rerunAll.title}
+                        onRedraw={onRedraw ? (rid, idx) => onRedraw(j.id, rid, idx) : undefined}
+                        onVerdict={(id, status) => onVerdict(j.id, id, status)}
+                        onFeedbackResult={onFeedbackResult ? (r) => onFeedbackResult(j, r) : undefined}
+                      />
+                    </div>
+                  );
+                })()}
               </div>
             );
           })

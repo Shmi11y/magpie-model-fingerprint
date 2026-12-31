@@ -29,6 +29,7 @@ async function check(
   states?: Array<'complete' | 'truncated' | 'failed'>,
   targetModel = model,
   fingerprintRounds?: 1 | 3 | 'auto',
+  failureError = 'HTTP 429: rate_limit_exceeded',
 ) {
   const job = createJob(
     {
@@ -76,7 +77,7 @@ async function check(
         first_byte_ms: 1,
         response_model: targetModel.name,
         response_id: 'test',
-        error: state === 'failed' ? 'HTTP 503' : null,
+        error: state === 'failed' ? failureError : null,
       };
     },
     onUpdate: () => {},
@@ -103,12 +104,12 @@ test('one disagreement beats the aggregate and survives a smart check', async ()
   ).toBe('degraded');
 });
 
-test('incomplete fingerprints, including strict mode and no results, trigger limited except quota', async () => {
+test('rate-limited failures trigger limited except quota, while non-rate failures do not mislabel accounts as limited', async () => {
+  // Genuine rate-limit failures (429 / rate / available429 / mixed-with-rate) -> limited (unless quota)
   for (const answers of [
     ['other', 'wanted', ''],
     ['other', '', ''],
     ['', '', ''],
-    ['wanted', 'invalid', 'wanted'],
   ]) {
     const j = await check(answers, true);
     const r = j.results[0];
@@ -117,6 +118,49 @@ test('incomplete fingerprints, including strict mode and no results, trigger lim
     r.provenance[0].failure = 'quota';
     expect(markFor(r)).toBeUndefined();
   }
+
+  // HTTP 429 alone (limited) and available429 -> limited
+  const http429 = await check(['wanted', 'wanted', ''], false, id, undefined, model, undefined, 'HTTP 429');
+  expect(http429.results[0].verdict?.failure).toBe('limited');
+  expect(markFor(http429.results[0])).toBe('limited');
+  http429.results[0].quota = { state: 'available', readAt: 1, validUntil: 2 };
+  http429.results[0].verdict = undefined;
+  addAccountVerdicts(http429);
+  expect((http429.results[0].verdict as { failure?: string } | undefined)?.failure).toBe('available429');
+  expect(markFor(http429.results[0])).toBe('limited');
+
+  // Mixed failure containing a rate-limit cause -> limited
+  const mixedWithRate = await check(['wanted', '', ''], false, id, undefined, model, undefined, 'request timed out');
+  mixedWithRate.results[0].samples[2].error = 'HTTP 429: too many requests';
+  mixedWithRate.results[0].verdict = undefined;
+  addAccountVerdicts(mixedWithRate);
+  expect((mixedWithRate.results[0].verdict as { failure?: string } | undefined)?.failure).toBe('mixed');
+  expect(markFor(mixedWithRate.results[0])).toBe('limited');
+
+  // Non-rate-limit failures (timeout, refusal/blocked, network error, 503, mixed timeout+refusal, unscorable) -> NOT limited
+  for (const err of [
+    'Timed out after 30s waiting for the first SSE byte.',
+    'The model refused the request.',
+    'Unable to connect (ECONNRESET)',
+    'HTTP 503',
+  ]) {
+    const j = await check(['wanted', 'wanted', ''], false, id, undefined, model, undefined, err);
+    expect(j.results[0].verdict?.automatic).toBe('failed');
+    expect(markFor(j.results[0])).toBeUndefined();
+  }
+
+  // Mixed failure WITHOUT any rate-limit cause (timeout + refusal) -> NOT limited
+  const mixedNonRate = await check(['wanted', '', ''], false, id, undefined, model, undefined, 'request timed out');
+  mixedNonRate.results[0].samples[2].error = 'The model refused the request.';
+  mixedNonRate.results[0].verdict = undefined;
+  addAccountVerdicts(mixedNonRate);
+  expect((mixedNonRate.results[0].verdict as { failure?: string } | undefined)?.failure).toBe('mixed');
+  expect(markFor(mixedNonRate.results[0])).toBeUndefined();
+
+  // Unscorable output without rate-limit cause -> failed verdict, NOT limited badge
+  const invalidRun = await check(['wanted', 'invalid', 'wanted'], true);
+  expect(invalidRun.results[0].verdict?.automatic).toBe('failed');
+  expect(markFor(invalidRun.results[0])).toBeUndefined();
 });
 
 test('non-strict truncated samples participate in sampleLeaders without false run-failed or limited', async () => {
@@ -212,7 +256,7 @@ test('non-strict truncated samples participate in sampleLeaders without false ru
   expect(escalatedJob.results[0].verdict?.automatic).toBe('degraded');
   expect(markFor(escalatedJob.results[0])).toBe('degraded');
 
-  // 6. Strict mode still excludes truncated samples and marks run-failed / limited
+  // 6. Strict mode still excludes truncated samples and marks run-failed (without false limited badge when not rate-limited)
   const strictJob = await check(['wanted', 'wanted', 'wanted'], true, id, [
     'truncated',
     'truncated',
@@ -222,7 +266,7 @@ test('non-strict truncated samples participate in sampleLeaders without false ru
   expect(strictJob.results[0].sampleLeaders).toEqual([null, null, 'wanted']);
   expect(strictJob.results[0].verdict?.automatic).toBe('failed');
   expect(strictJob.results[0].verdict?.reason).toBe('run-failed');
-  expect(markFor(strictJob.results[0])).toBe('limited');
+  expect(markFor(strictJob.results[0])).toBeUndefined();
 
   // 7. Shared redraw helper obeys strict flag consistently
   const dummyDetector = {

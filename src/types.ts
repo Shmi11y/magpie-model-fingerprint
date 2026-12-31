@@ -63,13 +63,18 @@ export interface RunConfig {
   deadlineSeconds: number;
   /** History records names only; header values stay in the active run. */
   headerNames?: string[];
+  /** Built-in non-secret client header preset ID used for this run, persisted for one-click re-run. */
+  headerPreset?: string;
 }
 export type RunRequest = RunConfig & {
   headers?: Record<string, string>;
   /** Test a direct endpoint instead of a Magpie route; the key stays in memory only. */
   external?: import('./external').ExternalTarget;
 };
-export type RunSettings = Omit<RunConfig, 'targets' | 'account' | 'accountName' | 'headerNames'>;
+export type RunSettings = Omit<
+  RunConfig,
+  'targets' | 'account' | 'accountName' | 'headerNames' | 'headerPreset'
+>;
 export interface PresetInput {
   name: string;
   intervalMinutes: number;

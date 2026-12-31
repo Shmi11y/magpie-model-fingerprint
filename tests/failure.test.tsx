@@ -30,6 +30,7 @@ test('explicit quota, rate, overload and timeout errors vs ambiguous 429', () =>
   expect(classifyFailure('request failed', 503)).toBe('unavailable503');
   expect(classifyFailure('Selected model is at capacity.', 503)).toBe('overload');
   expect(classifyFailure('模型满载')).toBe('overload');
+  expect(classifyFailure('The model refused the request.')).toBe('blocked');
 });
 
 function failed(message: string) {

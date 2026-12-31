@@ -157,3 +157,76 @@ export function presetHeaderText(preset: HeaderPreset): string {
     .map(([name, value]) => `${name}: ${value}`)
     .join('\n');
 }
+
+export function sameHeaderMap(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean {
+  const norm = (map: Readonly<Record<string, string>>) => {
+    const out = new Map<string, string>();
+    for (const [k, v] of Object.entries(map)) {
+      const key = k.trim().toLowerCase();
+      if (key) out.set(key, v.trim());
+    }
+    return out;
+  };
+  const na = norm(a);
+  const nb = norm(b);
+  if (na.size !== nb.size) return false;
+  for (const [k, v] of na) {
+    if (nb.get(k) !== v) return false;
+  }
+  return true;
+}
+
+export function headersCoverNames(
+  headers: Readonly<Record<string, string>> | undefined,
+  names: readonly string[] | undefined,
+): boolean {
+  if (!names?.length) return true;
+  if (!headers) return false;
+  const available = new Set(Object.keys(headers).map((k) => k.trim().toLowerCase()));
+  return names.every((n) => available.has(n.trim().toLowerCase()));
+}
+
+export type RerunPlan =
+  | { mode: 'direct'; headerPreset?: string; headers?: Record<string, string> }
+  | { mode: 'load'; reason: 'temp-headers' | 'external-key' };
+
+export function resolveRerunPlan(
+  job: {
+    config: { headerNames?: string[]; headerPreset?: string };
+    external?: { baseUrl: string; model: string };
+    preset?: { id: string };
+  },
+  ctx: {
+    extKey?: string;
+    sessionHeaders?: Record<string, string>;
+    monitorCustomHeaders?: Record<string, string>;
+    monitorPresetId?: string;
+  },
+): RerunPlan {
+  if (job.external && !ctx.extKey?.trim()) {
+    return { mode: 'load', reason: 'external-key' };
+  }
+  const preset = job.config.headerPreset?.trim();
+  if (preset && HEADER_PRESET_IDS.has(preset)) {
+    return { mode: 'direct', headerPreset: preset };
+  }
+  const names = job.config.headerNames;
+  if (!names?.length) {
+    return { mode: 'direct' };
+  }
+  if (ctx.sessionHeaders && headersCoverNames(ctx.sessionHeaders, names)) {
+    return { mode: 'direct', headers: ctx.sessionHeaders };
+  }
+  if (
+    ctx.monitorPresetId &&
+    job.preset?.id === ctx.monitorPresetId &&
+    ctx.monitorCustomHeaders &&
+    headersCoverNames(ctx.monitorCustomHeaders, names)
+  ) {
+    return { mode: 'direct', headers: ctx.monitorCustomHeaders };
+  }
+  return { mode: 'load', reason: 'temp-headers' };
+}

@@ -32,8 +32,10 @@ import { classifyFailure } from './failure';
 import { normalizeChatStream } from './sse';
 import { requestHeaders } from './request-headers';
 import {
+  HEADER_PRESET_IDS,
   headerPresets as defaultHeaderPresets,
   headersForPreset,
+  sameHeaderMap,
   syncClientPresetVersions,
   type HeaderPreset,
 } from './header-presets';
@@ -883,10 +885,36 @@ export async function startServer(input: Options = {}) {
     }
   }
 
+  function resolveJobHeaders(
+    rawHeaders: Record<string, string> | undefined,
+    rawPreset: unknown,
+  ): { headers: Record<string, string>; headerPreset?: string } {
+    const cleanPreset = typeof rawPreset === 'string' ? rawPreset.trim() : '';
+    if (cleanPreset && !HEADER_PRESET_IDS.has(cleanPreset)) {
+      throw new RequestError('Unknown client header preset.', 400);
+    }
+    const explicitHeaders = requestHeaders(rawHeaders);
+    const presetHeaders = cleanPreset
+      ? requestHeaders(headersForPreset(cleanPreset, liveHeaderPresets))
+      : {};
+    if (!Object.keys(explicitHeaders).length) {
+      return {
+        headers: presetHeaders,
+        headerPreset: cleanPreset || undefined,
+      };
+    }
+    return {
+      headers: explicitHeaders,
+      headerPreset:
+        cleanPreset && sameHeaderMap(explicitHeaders, presetHeaders) ? cleanPreset : undefined,
+    };
+  }
+
   async function queueJob(
     config: RunConfig,
     options: {
       headers?: Record<string, string>;
+      headerPreset?: string;
       preset?: Preset;
       waitForFinish?: boolean;
       cat?: { models: Model[]; accounts: Account[] };
@@ -895,7 +923,7 @@ export async function startServer(input: Options = {}) {
       onLaunch?: (job: Job, done: Promise<void>) => void;
     },
   ): Promise<Job | undefined> {
-    const { headers = {}, preset, waitForFinish, recycle, round, onLaunch } = options;
+    const { headers = {}, headerPreset, preset, waitForFinish, recycle, round, onLaunch } = options;
     let { cat } = options;
     let external: ExternalRoute | undefined;
     if ((config as RunRequest).external !== undefined) {
@@ -934,6 +962,7 @@ export async function startServer(input: Options = {}) {
     const cap = preset ? presets.get(ACCOUNT_MONITOR_ID)?.config.accountLimit : undefined;
     if (cap && !external) job.config.accountLimit = Math.min(cap, job.config.accountLimit || cap);
     if (Object.keys(headers).length) job.config.headerNames = Object.keys(headers);
+    if (headerPreset) job.config.headerPreset = headerPreset;
     const needsBank =
       !job.results[0]?.probeMethod &&
       !job.results[0]?.steps &&
@@ -1010,6 +1039,7 @@ export async function startServer(input: Options = {}) {
     model: string;
     settings: RunSettings;
     headers?: Record<string, string>;
+    headerPreset?: string;
     count: number;
   }) {
     const cat = await catalog();
@@ -1017,7 +1047,7 @@ export async function startServer(input: Options = {}) {
     const model = cat.models.find((m) => m.id === request.model);
     if (!model) throw new RequestError('Choose an available model.', 400);
     const settings = readSettings(request.settings, [model]);
-    const headers = requestHeaders(request.headers);
+    const { headers, headerPreset } = resolveJobHeaders(request.headers, request.headerPreset);
     const targets = monitorTargets([model.id], cat.models, cat.accounts);
     if (!targets.length || request.count !== targets.length)
       throw new RequestError('Account count changed. Refresh the list before testing.', 409);
@@ -1033,6 +1063,7 @@ export async function startServer(input: Options = {}) {
     // Keep the entire round on the service. A failed account must not skip later batches.
     return queueJob(first.config, {
       headers,
+      headerPreset,
       cat,
       round: first.round,
       onLaunch(initial, done) {
@@ -1045,6 +1076,7 @@ export async function startServer(input: Options = {}) {
               const next = batch(index);
               const job = await queueJob(next.config, {
                 headers,
+                headerPreset,
                 cat,
                 round: next.round,
                 waitForFinish: true,
@@ -1094,9 +1126,13 @@ export async function startServer(input: Options = {}) {
     if (excess > old.length)
       throw new RequestError('Free up detection history before monitoring these accounts.', 409);
     // Recycle only earlier account-monitor batches to keep recurring runs going.
+    const monitorPreset =
+      !preset.policy?.customHeaders && preset.policy?.headerPreset
+        ? preset.policy.headerPreset
+        : undefined;
     const monitorHeaders = preset.policy?.customHeaders
       ? requestHeaders(preset.policy.customHeaders)
-      : requestHeaders(headersForPreset(preset.policy?.headerPreset, liveHeaderPresets));
+      : requestHeaders(headersForPreset(monitorPreset, liveHeaderPresets));
     const round = { id: uuid(), targeted: !!retry };
     for (let offset = 0; offset < targets.length; offset += MAX_TARGETS) {
       if (closed || presets.get(preset.id) !== preset) break;
@@ -1105,6 +1141,7 @@ export async function startServer(input: Options = {}) {
       const config = batchConfig(readSettings(preset.config), batch);
       const job = await queueJob(config, {
         headers: monitorHeaders,
+        headerPreset: monitorPreset,
         preset,
         waitForFinish: true,
         cat,
@@ -1519,11 +1556,15 @@ export async function startServer(input: Options = {}) {
                   return json(await runAll(JSON.parse(text)), 202, cors);
                 }
                 const config = JSON.parse(text) as RunRequest;
-                const headers = requestHeaders(config.headers);
+                const { headers, headerPreset } = resolveJobHeaders(
+                  config.headers,
+                  config.headerPreset,
+                );
                 const targeted = url.searchParams.get('targeted') === '1';
                 response = json(
                   await queueJob(config, {
                     headers,
+                    headerPreset,
                     round: targeted ? { id: uuid(), targeted } : undefined,
                   }),
                   202,
