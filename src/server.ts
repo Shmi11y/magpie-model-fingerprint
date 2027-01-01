@@ -78,7 +78,7 @@ import {
   DEFAULT_INTERVAL_MINUTES,
   type RunSettings,
 } from './types';
-import { defaultSettings, readSettings } from './run-settings';
+import { defaultSettings, readSettings, resolveBatchDeadline } from './run-settings';
 import { demoModels, demoAccounts, demoGroups, demoHistory, demoAnalysis } from './demo';
 import type {
   Account,
@@ -957,6 +957,7 @@ export async function startServer(input: Options = {}) {
     }
     // Reject malformed targets before allowing any reference download.
     const job = createJob(config, cat.models, '', cat.accounts);
+    job.config.deadlineSeconds = resolveBatchDeadline(job.config, job.results.length);
     // Apply the saved daily cap only to background scheduled monitor runs so
     // explicit user-triggered manual tests and retests are never silently skipped.
     const cap = preset ? presets.get(ACCOUNT_MONITOR_ID)?.config.accountLimit : undefined;
@@ -1023,15 +1024,11 @@ export async function startServer(input: Options = {}) {
   }
 
   function batchConfig(settings: RunSettings, targets: RunConfig['targets']): RunConfig {
-    // Scale the default time allowance for large batches, but respect custom deadlines.
-    const waves = Math.ceil(targets.length / settings.targetParallel);
+    // Scale the default time allowance for large or high-reasoning batches, while respecting custom deadlines.
     return {
       ...settings,
       targets,
-      deadlineSeconds:
-        settings.deadlineSeconds === defaultSettings.deadlineSeconds
-          ? Math.min(900, Math.max(settings.deadlineSeconds, 75 * waves))
-          : settings.deadlineSeconds,
+      deadlineSeconds: resolveBatchDeadline(settings, targets.length),
     };
   }
 

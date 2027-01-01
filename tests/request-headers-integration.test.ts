@@ -306,3 +306,110 @@ test('built-in headerPreset persists safely for one-click re-run while modified 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('POST /api/jobs auto-scales default 300s deadline for multi-target max-effort runs while preserving custom deadlines', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'fingerprint-deadline-scale-'));
+  const gateway = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (req.method === 'POST') {
+        const chunk = (data: unknown) => `data: ${JSON.stringify(data)}\n\n`;
+        const body =
+          chunk({ type: 'response.output_text.delta', delta: '1, 2, 3' }) +
+          chunk({
+            type: 'response.completed',
+            response: { id: 'test', model: 'gpt-6.3-astra', status: 'completed' },
+          });
+        return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+      }
+      return path === '/v1/models'
+        ? Response.json({
+            data: [
+              {
+                id: 'codex/gpt-6.3-astra',
+                native_endpoints: ['/v1/responses'],
+                supported_reasoning_levels: ['low', 'medium', 'high', 'max'],
+              },
+            ],
+          })
+        : Response.json({ data: [] });
+    },
+  });
+  let service: Awaited<ReturnType<typeof startServer>> | undefined;
+  try {
+    await mkdir(join(dir, 'ui'));
+    await writeFile(join(dir, 'ui/index.html'), '<head></head>');
+    await writeFile(join(dir, 'reference.bin'), cacheFixture());
+    service = await startServer({
+      port: 0,
+      dataDir: dir,
+      uiDir: join(dir, 'ui'),
+      gateway: `http://127.0.0.1:${gateway.port}`,
+      apiKey: 'gateway-key',
+      bankSource: 'http://127.0.0.1:9/',
+    });
+    const base = `http://127.0.0.1:${service.port}`;
+    const html = await (await fetch(base)).text();
+    const token = JSON.parse(html.match(/window\.__FINGERPRINT__=(.*?)<\/script>/)![1]).token;
+    const api = (path: string, init: RequestInit = {}) =>
+      fetch(`${base}/api/${path}`, {
+        ...init,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      });
+    const waitDone = async (id: string) => {
+      for (let attempt = 0; attempt < 500; attempt++) {
+        const job = await (await api(`jobs/${id}`)).json();
+        if (!['queued', 'running'].includes(job.state)) return job;
+        await Bun.sleep(10);
+      }
+      throw new Error('job did not finish');
+    };
+
+    const targets = [
+      { model: 'codex/gpt-6.3-astra', account: 'acct-1' },
+      { model: 'codex/gpt-6.3-astra', account: 'acct-2' },
+      { model: 'codex/gpt-6.3-astra', account: 'acct-3' },
+    ];
+    const scaledRes = await api('jobs', {
+      method: 'POST',
+      body: JSON.stringify({
+        targets,
+        api: 'auto',
+        effort: 'max',
+        serviceTier: 'default',
+        strict: false,
+        targetParallel: 1,
+        sampleParallel: 1,
+        paceSeconds: 0,
+        deadlineSeconds: 300,
+      }),
+    });
+    expect(scaledRes.status).toBe(202);
+    const scaledJob = await waitDone((await scaledRes.json()).id);
+    expect(scaledJob.config.deadlineSeconds).toBeGreaterThanOrEqual(1200);
+
+    const customRes = await api('jobs', {
+      method: 'POST',
+      body: JSON.stringify({
+        targets,
+        api: 'auto',
+        effort: 'max',
+        serviceTier: 'default',
+        strict: false,
+        targetParallel: 1,
+        sampleParallel: 1,
+        paceSeconds: 0,
+        deadlineSeconds: 45,
+      }),
+    });
+    expect(customRes.status).toBe(202);
+    const customJob = await waitDone((await customRes.json()).id);
+    expect(customJob.config.deadlineSeconds).toBe(45);
+  } finally {
+    await service?.close();
+    gateway.stop(true);
+    await rm(dir, { recursive: true, force: true });
+  }
+});

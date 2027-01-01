@@ -7,7 +7,13 @@ import {
 import { auditProtocol, detectForeignUsageKeys } from '../src/protocol-audit';
 import { redactJobForExport } from '../src/export-redact';
 import { accountTimelineBars } from '../src/health';
-import { defaultSettings, readSettings } from '../src/run-settings';
+import {
+  defaultSettings,
+  MAX_DEADLINE_SECONDS,
+  readSettings,
+  recommendedDeadlineSeconds,
+  resolveBatchDeadline,
+} from '../src/run-settings';
 import { requestRange, type Job, type TargetResult } from '../src/types';
 
 function makeResult(overrides: Partial<TargetResult> = {}): TargetResult {
@@ -215,4 +221,35 @@ test('protocol audit flags suspected fake streaming from chunk count and timing 
   const audit = auditProtocol(r);
   expect(audit.checks.find((c) => c.id === 'fakeStream')?.passed).toBe(false);
   expect(audit.score).toBe(85);
+});
+
+test('recommendedDeadlineSeconds and resolveBatchDeadline scale for serial high-effort batches while respecting custom deadlines (FP-2GDP-N73E)', () => {
+  // Single target at default effort stays at 300s baseline
+  expect(recommendedDeadlineSeconds(defaultSettings, 1)).toBe(300);
+
+  // Exact FP-2GDP-N73E repro: 3 serial targets, 3 serial samples, effort="max" -> auto-scales well above 300s
+  const maxEffort3 = resolveBatchDeadline({ ...defaultSettings, effort: 'max' }, 3);
+  expect(maxEffort3).toBeGreaterThanOrEqual(1200);
+  expect(maxEffort3).toBeLessThanOrEqual(MAX_DEADLINE_SECONDS);
+
+  // Higher parallelism reduces needed wall-clock allowance proportionally
+  const maxEffortParallel = resolveBatchDeadline(
+    { ...defaultSettings, effort: 'max', targetParallel: 3, sampleParallel: 3 },
+    3,
+  );
+  expect(maxEffortParallel).toBe(300);
+
+  // Explicit user-customized deadline is strictly preserved
+  expect(resolveBatchDeadline({ ...defaultSettings, effort: 'max', deadlineSeconds: 180 }, 3)).toBe(
+    180,
+  );
+  expect(
+    resolveBatchDeadline({ ...defaultSettings, effort: 'max', deadlineSeconds: 1800 }, 3),
+  ).toBe(1800);
+
+  // readSettings accepts up to MAX_DEADLINE_SECONDS (3600) and rejects out-of-range values
+  expect(readSettings({ ...defaultSettings, deadlineSeconds: 1800 }).deadlineSeconds).toBe(1800);
+  expect(() =>
+    readSettings({ ...defaultSettings, deadlineSeconds: MAX_DEADLINE_SECONDS + 1 }),
+  ).toThrow();
 });

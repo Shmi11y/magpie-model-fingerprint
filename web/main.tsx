@@ -44,7 +44,12 @@ import type {
 } from '../src/types';
 import { MAX_TARGETS, failureKinds, type RunSettings } from '../src/types';
 import { failureLabels } from './monitor-evidence';
-import { defaultSettings, commonEfforts } from '../src/run-settings';
+import {
+  defaultSettings,
+  commonEfforts,
+  MAX_DEADLINE_SECONDS,
+  recommendedDeadlineSeconds,
+} from '../src/run-settings';
 import { EffortField, SamplingOptions, ConvertPlan } from './run-options';
 import { resolveAccount } from '../src/accounts';
 import { parseRequestHeaders } from '../src/request-headers';
@@ -735,7 +740,7 @@ function App() {
     integerInRange(config.targetParallel, 1, 3) &&
     integerInRange(config.sampleParallel, 1, 3) &&
     integerInRange(config.paceSeconds ?? defaultSettings.paceSeconds ?? 3, 0, 60) &&
-    integerInRange(config.deadlineSeconds, 10, 900);
+    integerInRange(config.deadlineSeconds, 10, MAX_DEADLINE_SECONDS);
   useEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)');
     const paint = () => {
@@ -1226,9 +1231,7 @@ function App() {
           headerPreset: runPreset || undefined,
           targets: batch,
           method,
-          deadlineSeconds:
-            original?.deadlineSeconds ??
-            Math.min(900, Math.max(300, Math.ceil(batch.length / 2) * 75)),
+          deadlineSeconds: original?.deadlineSeconds ?? defaultSettings.deadlineSeconds,
           ...(runHeaders && Object.keys(runHeaders).length ? { headers: runHeaders } : {}),
         };
         if (
@@ -1238,6 +1241,9 @@ function App() {
           )
         )
           config.effort = '';
+        if (!original) {
+          config.deadlineSeconds = recommendedDeadlineSeconds(config, batch.length);
+        }
         updatesEpoch.current++;
         let j = await api<Job>('api/jobs?targeted=1', {
           method: 'POST',
@@ -2612,8 +2618,8 @@ function App() {
                       <input
                         type="number"
                         min="10"
-                        max="900"
-                        aria-invalid={!integerInRange(config.deadlineSeconds, 10, 900)}
+                        max={MAX_DEADLINE_SECONDS}
+                        aria-invalid={!integerInRange(config.deadlineSeconds, 10, MAX_DEADLINE_SECONDS)}
                         value={Number.isNaN(config.deadlineSeconds) ? '' : config.deadlineSeconds}
                         onChange={(e) => setField('deadlineSeconds', e.target.value)}
                       />
@@ -2642,6 +2648,17 @@ function App() {
             </section>
             {job && job.preset?.id !== ACCOUNT_MONITOR_ID && (() => {
               const rerun = getRerunAction(job);
+              const unfinishedTargets =
+                job.error === 'Job deadline exceeded'
+                  ? job.results
+                      .filter((r) => r.state === 'failed' || r.state === 'cancelled')
+                      .map((r) => r.target)
+                  : [];
+              const hasCompleted = job.results.some((r) => r.state === 'completed');
+              const retryUnfinished =
+                hasCompleted && unfinishedTargets.length
+                  ? getRerunAction(job, unfinishedTargets)
+                  : undefined;
               return (
                 <div id="current-results">
                   <JobView
@@ -2656,6 +2673,8 @@ function App() {
                     onRerun={rerun.run}
                     rerunLabel={rerun.label}
                     rerunTitle={rerun.title}
+                    onRetryUnfinished={retryUnfinished?.run}
+                    unfinishedCount={unfinishedTargets.length}
                     onRedraw={(rid, idx) => redrawSample(job.id, rid, idx)}
                     onVerdict={(id, status) => changeVerdict(job.id, id, status)}
                     onFeedbackResult={(r) => openFeedbackFromResult(job, r)}
@@ -2759,6 +2778,17 @@ function App() {
                     )}
                     {current ? (() => {
                       const rerun = getRerunAction(current);
+                      const unfinishedTargets =
+                        current.error === 'Job deadline exceeded'
+                          ? current.results
+                              .filter((r) => r.state === 'failed' || r.state === 'cancelled')
+                              .map((r) => r.target)
+                          : [];
+                      const hasCompleted = current.results.some((r) => r.state === 'completed');
+                      const retryUnfinished =
+                        hasCompleted && unfinishedTargets.length
+                          ? getRerunAction(current, unfinishedTargets)
+                          : undefined;
                       return (
                         <div id="current-results">
                           <JobView
@@ -2774,6 +2804,8 @@ function App() {
                             onRerun={rerun.run}
                             rerunLabel={rerun.label}
                             rerunTitle={rerun.title}
+                            onRetryUnfinished={retryUnfinished?.run}
+                            unfinishedCount={unfinishedTargets.length}
                             onRedraw={(rid, idx) => redrawSample(current.id, rid, idx)}
                             onVerdict={(id, status) => changeVerdict(current.id, id, status)}
                             onFeedbackResult={(r) => openFeedbackFromResult(current, r)}
@@ -2926,6 +2958,8 @@ function JobView({
   onRerun,
   rerunLabel,
   rerunTitle,
+  onRetryUnfinished,
+  unfinishedCount,
   onRedraw,
   onVerdict,
   onFeedbackResult,
@@ -2941,6 +2975,8 @@ function JobView({
   onRerun?: () => void;
   rerunLabel?: string;
   rerunTitle?: string;
+  onRetryUnfinished?: () => void;
+  unfinishedCount?: number;
   onRedraw?: (resultId: string, sampleIndex: number) => Promise<void>;
   onVerdict: (resultId: string, status: ManualVerdict | null) => Promise<void>;
   onFeedbackResult?: (result?: TargetResult) => void;
@@ -3158,18 +3194,44 @@ function JobView({
         </span>
       </div>
       {job.error && (
-        <div className="notice error" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-          <span>{job.error}</span>
-          {onFeedbackResult && (
-            <button
-              type="button"
-              className="ghost-button fb-result-trigger"
-              onClick={() => onFeedbackResult(undefined)}
-            >
-              <ChatCircleDots size={13} />
-              {localize(t, '反馈此报错', '回饋此報錯', 'Report error')}
-            </button>
-          )}
+        <div className="notice error" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+          <span>
+            {job.error === 'Job deadline exceeded'
+              ? localize(
+                  t,
+                  `批次任务超时（已达上限 ${job.config.deadlineSeconds}s），未完成目标已取消。${job.config.effort ? `当前思考强度为 ${job.config.effort}，单次采样耗时较长；` : ''}可调高「超时（秒）」或将思考强度改为默认后重试未完成账号。`,
+                  `批次任務逾時（已達上限 ${job.config.deadlineSeconds}s），未完成目標已取消。${job.config.effort ? `目前思考強度為 ${job.config.effort}，單次取樣耗時較長；` : ''}可調高「逾時（秒）」或將思考強度改為預設後重試未完成帳號。`,
+                  `Batch deadline exceeded (${job.config.deadlineSeconds}s). Unfinished targets were cancelled.${job.config.effort ? ` Reasoning effort "${job.config.effort}" increases sample time;` : ''} raise the deadline or lower effort and retry unfinished targets.`,
+                )
+              : job.error}
+          </span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 'auto' }}>
+            {onRetryUnfinished && unfinishedCount ? (
+              <button
+                type="button"
+                className="ghost-button"
+                onClick={onRetryUnfinished}
+              >
+                <ArrowClockwise size={13} />
+                {localize(
+                  t,
+                  `仅重试未完成 (${unfinishedCount})`,
+                  `僅重試未完成 (${unfinishedCount})`,
+                  `Retry unfinished (${unfinishedCount})`,
+                )}
+              </button>
+            ) : null}
+            {onFeedbackResult && (
+              <button
+                type="button"
+                className="ghost-button fb-result-trigger"
+                onClick={() => onFeedbackResult(undefined)}
+              >
+                <ChatCircleDots size={13} />
+                {localize(t, '反馈此报错', '回饋此報錯', 'Report error')}
+              </button>
+            )}
+          </span>
         </div>
       )}
       <details className="challenge-details">
@@ -4059,8 +4121,9 @@ function History({
                   </button>
                 </div>
                 {open === j.id && (() => {
+                  const deadlineTimeout = j.error === 'Job deadline exceeded';
                   const failedTargets = j.results
-                    .filter((r) => r.state === 'failed')
+                    .filter((r) => r.state === 'failed' || (deadlineTimeout && r.state === 'cancelled'))
                     .map((r) => r.target);
                   const rerunAll = getRerun(j, j.config.targets);
                   const rerunFailed = failedTargets.length
@@ -4080,7 +4143,9 @@ function History({
                           onClick={rerunFailed.run}
                         >
                           {rerunFailed.direct
-                            ? tr('仅重试失败账号', '僅重試失敗帳號', 'Retry failed only')
+                            ? deadlineTimeout
+                              ? tr('仅重试未完成/失败账号', '僅重試未完成/失敗帳號', 'Retry unfinished / failed')
+                              : tr('仅重试失败账号', '僅重試失敗帳號', 'Retry failed only')
                             : tr(
                                 '载入失败项（确认请求头/密钥）',
                                 '載入失敗項（確認請求標頭/金鑰）',

@@ -28,6 +28,7 @@ export function EffortField({
 }) {
   const tr = translate(locale);
   const label = tr('思考强度', '思考強度', 'Reasoning effort');
+  const heavyEffort = ['high', 'xhigh', 'max'].includes(value.trim().toLowerCase());
   return (
     <div className="catalog-field">
       <span>{label}</span>
@@ -41,6 +42,15 @@ export function EffortField({
         ]}
         onChange={onChange}
       />
+      {heavyEffort && (
+        <small className="muted-line">
+          {tr(
+            '高/极高思考强度会显著拉长单次采样耗时，默认批次超时将自动放宽。',
+            '高/極高思考強度會顯著拉長單次取樣耗時，預設批次逾時將自動放寬。',
+            'High/max reasoning effort increases sample duration; default batch deadline scales up automatically.',
+          )}
+        </small>
+      )}
     </div>
   );
 }

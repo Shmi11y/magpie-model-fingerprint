@@ -1,6 +1,8 @@
 import type { Model, RunSettings } from './types';
 import { validateQuestion } from './questions';
-import { methods, singles } from './types';
+import { methods, requestsPerTarget, singles } from './types';
+
+export const MAX_DEADLINE_SECONDS = 3600;
 
 export const defaultSettings: RunSettings = {
   api: 'auto',
@@ -12,6 +14,82 @@ export const defaultSettings: RunSettings = {
   paceSeconds: 3,
   deadlineSeconds: 300,
 };
+
+function effortTimeFactor(effort: string | undefined): number {
+  const norm = (effort ?? '').trim().toLowerCase();
+  if (norm === 'max' || norm === 'xhigh') return 3;
+  if (norm === 'high') return 2;
+  if (norm === 'medium') return 1.35;
+  return 1;
+}
+
+/**
+ * Estimate a safe wall-clock deadline (in seconds) for a batch based on target count,
+ * parallelism, sample count, reasoning effort, and pacing interval.
+ */
+export function recommendedDeadlineSeconds(
+  settings: Pick<
+    RunSettings,
+    | 'method'
+    | 'effort'
+    | 'targetParallel'
+    | 'sampleParallel'
+    | 'paceSeconds'
+    | 'fingerprintRounds'
+    | 'selectedTests'
+  >,
+  targetCount: number,
+): number {
+  const count = Math.max(1, targetCount);
+  const targetParallel = Math.max(1, settings.targetParallel || 1);
+  const sampleParallel = Math.max(1, settings.sampleParallel || 1);
+  const waves = Math.ceil(count / targetParallel);
+  const samplesPerTarget =
+    !settings.method || settings.method === 'fingerprint'
+      ? settings.fingerprintRounds === 1
+        ? 1
+        : 3
+      : settings.method === 'combo'
+        ? Math.max(
+            1,
+            (settings.selectedTests ?? []).reduce((sum, m) => sum + requestsPerTarget(m), 0),
+          )
+        : settings.method === 'smart'
+          ? 6
+          : requestsPerTarget(settings.method);
+  const sampleWaves = Math.ceil(samplesPerTarget / sampleParallel);
+  const perSampleWaveSeconds = 45 * effortTimeFactor(settings.effort);
+  const paceSeconds = Math.max(0, settings.paceSeconds ?? 0);
+  const paceAllowance =
+    paceSeconds * Math.max(0, waves - 1) +
+    Math.min(paceSeconds, 3) * Math.max(0, sampleWaves - 1) * waves;
+  const estimated = Math.ceil(waves * sampleWaves * perSampleWaveSeconds + paceAllowance);
+  return Math.min(MAX_DEADLINE_SECONDS, Math.max(defaultSettings.deadlineSeconds, estimated));
+}
+
+/**
+ * Scale the default deadline automatically for larger or high-reasoning batches while
+ * strictly preserving any user-customized deadline.
+ */
+export function resolveBatchDeadline(
+  settings: Pick<
+    RunSettings,
+    | 'deadlineSeconds'
+    | 'method'
+    | 'effort'
+    | 'targetParallel'
+    | 'sampleParallel'
+    | 'paceSeconds'
+    | 'fingerprintRounds'
+    | 'selectedTests'
+  >,
+  targetCount: number,
+): number {
+  if (settings.deadlineSeconds !== defaultSettings.deadlineSeconds) {
+    return settings.deadlineSeconds;
+  }
+  return recommendedDeadlineSeconds(settings, targetCount);
+}
 
 export function commonEfforts(models: Model[]) {
   return (
@@ -42,8 +120,12 @@ export function readSettings(input: RunSettings, models?: Model[]): RunSettings 
     (!Number.isInteger(paceSeconds) || paceSeconds < 0 || paceSeconds > 60)
   )
     throw new Error('paceSeconds must be 0 to 60');
-  if (!Number.isFinite(deadlineSeconds) || deadlineSeconds < 10 || deadlineSeconds > 900)
-    throw new Error('deadlineSeconds must be 10 to 900');
+  if (
+    !Number.isFinite(deadlineSeconds) ||
+    deadlineSeconds < 10 ||
+    deadlineSeconds > MAX_DEADLINE_SECONDS
+  )
+    throw new Error(`deadlineSeconds must be 10 to ${MAX_DEADLINE_SECONDS}`);
   if (typeof effort !== 'string' || effort.length > 64)
     throw new Error('effort must be at most 64 characters');
   if (models && effort && !commonEfforts(models).includes(effort))

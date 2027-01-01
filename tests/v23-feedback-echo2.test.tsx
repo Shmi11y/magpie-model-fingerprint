@@ -719,10 +719,19 @@ describe('Echo 2.0 built-in Feedback Center full lifecycle', () => {
       },
     });
     const text = JSON.stringify(diag);
-    const lastJobDiag = diag.lastJob as { results: Array<{ model: string; httpStatuses: number[] }> };
+    const lastJobDiag = diag.lastJob as {
+      deadlineSeconds: number;
+      targetParallel: number;
+      sampleParallel: number;
+      results: Array<{ model: string; httpStatuses: number[]; sampleStates: string[] }>;
+    };
+    expect(lastJobDiag.deadlineSeconds).toBe(60);
+    expect(lastJobDiag.targetParallel).toBe(2);
+    expect(lastJobDiag.sampleParallel).toBe(1);
     expect(lastJobDiag.results).toHaveLength(1);
     expect(lastJobDiag.results[0].model).toBe('gpt-6.3-astra');
     expect(lastJobDiag.results[0].httpStatuses).toEqual([403]);
+    expect(lastJobDiag.results[0].sampleStates).toEqual(['failed']);
     expect(text).not.toContain('private-user@corp.example');
     expect(text).not.toContain('Boss Private Key');
     expect(text).not.toContain('relay.secret-corp.io');

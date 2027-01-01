@@ -110,17 +110,31 @@ export function buildDiagnostics(params: {
       bestMatch: r.verdict?.best ?? null,
       expectedMatch: r.verdict?.expected ?? null,
       sampleLeaders: r.sampleLeaders ?? null,
+      sampleStates: r.samples.map((s) => s.state),
+      firstByteMs: r.samples.map((s) => s.first_byte_ms ?? null),
       httpStatuses: r.provenance
         .map((p) => p.httpStatus)
         .filter((s): s is number => typeof s === 'number'),
       service: r.service ?? null,
       error: r.error ? scrubText(r.error).slice(0, 300) : null,
     }));
+    const createdMs = Date.parse(clean.createdAt);
+    const finishedMs = clean.finishedAt ? Date.parse(clean.finishedAt) : Number.NaN;
+    const elapsedSeconds =
+      Number.isFinite(createdMs) && Number.isFinite(finishedMs)
+        ? Math.max(0, Math.round((finishedMs - createdMs) / 1000))
+        : null;
     diag.lastJob = {
       state: clean.state,
       method: clean.config.method ?? 'fingerprint',
       api: clean.config.api,
       effort: clean.config.effort,
+      deadlineSeconds: clean.config.deadlineSeconds,
+      targetParallel: clean.config.targetParallel,
+      sampleParallel: clean.config.sampleParallel,
+      paceSeconds: clean.config.paceSeconds ?? null,
+      fingerprintRounds: clean.config.fingerprintRounds ?? null,
+      elapsedSeconds,
       external: clean.external ?? null,
       targetCount: clean.config.targets.length,
       results,
